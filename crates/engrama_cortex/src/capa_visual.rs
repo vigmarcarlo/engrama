@@ -1,0 +1,697 @@
+//! Capas visuales `CapaV1` y `CapaV2` con plasticidad Hebbiana homeostática,
+//! **modulación *top-down* por utilidad discriminativa ($\eta^2$)** y
+//! reemplazo de prototipos de fondo por parches de ejemplos difíciles (*hard-example mining*).
+
+use crate::parche::{
+    extraer_parche_lcn, BlanqueadorZca, ConfigParche, EstadisticasPoda, Imagen2D, RngLigero,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ModoActivacion {
+    SoftThreshold { tau: f32 },
+    /// Polaridad dual (estilo Coates & Ng): conserva tanto `max(0, cos - tau)` como `max(0, -cos - tau)`
+    /// proyectado en activación positiva de magnitud `(|cos| - tau)+` o signo.
+    SoftThresholdAbs { tau: f32 },
+    /// Polaridad dual en canales separados (`2 * M` canales): `max(0, cos - tau)` y `max(0, -cos - tau)`
+    /// al mismo costo de producto punto.
+    PolaridadDual { tau: f32 },
+}
+
+/// Mapa de activación 3D contiguo (`H × W × C`).
+#[derive(Debug, Clone)]
+pub struct MapaActivacion {
+    pub alto: usize,
+    pub ancho: usize,
+    pub canales: usize,
+    pub datos: Vec<f32>,
+}
+
+impl MapaActivacion {
+    #[inline]
+    pub fn celda(&self, y: usize, x: usize) -> &[f32] {
+        let base = (y * self.ancho + x) * self.canales;
+        &self.datos[base..base + self.canales]
+    }
+
+    /// Promedio espacial por canal (vector `canales`) para calcular utilidad $\eta^2$.
+    pub fn promedio_por_canal(&self) -> Vec<f32> {
+        let mut out = vec![0.0f32; self.canales];
+        let n = (self.alto * self.ancho).max(1) as f32;
+        for y in 0..self.alto {
+            for x in 0..self.ancho {
+                let c = self.celda(y, x);
+                for ch in 0..self.canales {
+                    out[ch] += c[ch];
+                }
+            }
+        }
+        let inv = 1.0 / n;
+        for v in &mut out {
+            *v *= inv;
+        }
+        out
+    }
+}
+
+/// Calcula el coeficiente discriminativo $\eta^2 \in [0, 1]$ de cada canal respecto a las clases.
+/// Canales que disparan igual en todas las clases (= fondo) obtienen $\eta^2 \approx 0$.
+pub fn calcular_eta_cuadrado_canales(
+    medias_por_imagen: &[f32],
+    n_imgs: usize,
+    canales: usize,
+    etiquetas: &[u8],
+) -> Vec<f32> {
+    assert_eq!(medias_por_imagen.len(), n_imgs * canales);
+    assert_eq!(etiquetas.len(), n_imgs);
+
+    let max_clase = etiquetas.iter().copied().max().unwrap_or(0) as usize + 1;
+    let mut sumas_clase = vec![0.0f64; max_clase * canales];
+    let mut cuentas_clase = vec![0usize; max_clase];
+    let mut suma_global = vec![0.0f64; canales];
+    let mut suma_sq_global = vec![0.0f64; canales];
+
+    for i in 0..n_imgs {
+        let cls = etiquetas[i] as usize;
+        cuentas_clase[cls] += 1;
+        let fila = &medias_por_imagen[i * canales..(i + 1) * canales];
+        let base_c = cls * canales;
+        for ch in 0..canales {
+            let v = fila[ch] as f64;
+            sumas_clase[base_c + ch] += v;
+            suma_global[ch] += v;
+            suma_sq_global[ch] += v * v;
+        }
+    }
+
+    let n_f = n_imgs.max(1) as f64;
+    let mut etas = vec![0.0f32; canales];
+    for ch in 0..canales {
+        let mu = suma_global[ch] / n_f;
+        let ss_tot = (suma_sq_global[ch] - n_f * mu * mu).max(0.0);
+        if ss_tot <= 1e-12 {
+            continue;
+        }
+        let mut ss_bet = 0.0f64;
+        for cls in 0..max_clase {
+            let nc = cuentas_clase[cls];
+            if nc > 0 {
+                let mu_c = sumas_clase[cls * canales + ch] / (nc as f64);
+                let diff = mu_c - mu;
+                ss_bet += (nc as f64) * diff * diff;
+            }
+        }
+        etas[ch] = (ss_bet / ss_tot).clamp(0.0, 1.0) as f32;
+    }
+    etas
+}
+
+/// Convierte puntajes $\eta^2$ en pesos de modulación suave en `[piso, 1.0]`.
+pub fn pesos_modulacion_desde_eta(etas: &[f32], piso: f32) -> Vec<f32> {
+    let max_e = etas.iter().copied().fold(0.0f32, f32::max);
+    if max_e <= 1e-9 {
+        return vec![1.0; etas.len()];
+    }
+    etas.iter()
+        .map(|&e| piso + (1.0 - piso) * (e / max_e).sqrt())
+        .collect()
+}
+
+// =============================================================================
+// Capa V1
+// =============================================================================
+
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigV1 {
+    pub max_prototipos: usize,
+    pub tamano_k: usize,
+    pub canales: usize,
+    pub epsilon_vis: f32,
+    pub eta: f32,
+    pub lambda_homeostasis: f32,
+    pub alpha_frecuencia: f32,
+    pub modo: ModoActivacion,
+}
+
+impl Default for ConfigV1 {
+    fn default() -> Self {
+        Self {
+            max_prototipos: 96,
+            tamano_k: 5,
+            canales: 3,
+            epsilon_vis: 0.35,
+            eta: 1.0,
+            lambda_homeostasis: 0.5,
+            alpha_frecuencia: 0.002,
+            modo: ModoActivacion::SoftThreshold { tau: 0.15 },
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CapaV1 {
+    pub config: ConfigV1,
+    pub dim_parche: usize,
+    prototipos: Vec<f32>,
+    pesos: Vec<f32>,
+    frecuencias: Vec<f32>,
+    /// Pesos de modulación *top-down* por prototipo (1.0 por defecto).
+    pub utilidades: Vec<f32>,
+    pub zca: Option<BlanqueadorZca>,
+}
+
+impl CapaV1 {
+    pub fn nueva(config: ConfigV1) -> Self {
+        let dim_parche = config.tamano_k * config.tamano_k * config.canales;
+        Self {
+            config,
+            dim_parche,
+            prototipos: Vec::with_capacity(config.max_prototipos * dim_parche),
+            pesos: Vec::with_capacity(config.max_prototipos),
+            frecuencias: Vec::with_capacity(config.max_prototipos),
+            utilidades: Vec::with_capacity(config.max_prototipos),
+            zca: None,
+        }
+    }
+
+    #[inline]
+    pub fn num_prototipos(&self) -> usize {
+        self.pesos.len()
+    }
+
+    #[inline]
+    pub fn canales_salida(&self) -> usize {
+        match self.config.modo {
+            ModoActivacion::PolaridadDual { .. } => self.pesos.len() * 2,
+            _ => self.pesos.len(),
+        }
+    }
+
+    #[inline]
+    pub fn prototipo(&self, idx: usize) -> &[f32] {
+        let base = idx * self.dim_parche;
+        &self.prototipos[base..base + self.dim_parche]
+    }
+
+    pub fn entrenar_diccionario(&mut self, parches: &[Vec<f32>], pasadas: usize) {
+        for _ in 0..pasadas.max(1) {
+            for p in parches {
+                self.aprender_parche(p);
+            }
+        }
+    }
+
+    fn aprender_parche(&mut self, parche: &[f32]) {
+        let n = self.num_prototipos();
+        if n == 0 {
+            self.insertar(parche);
+            return;
+        }
+        let obj_f = 1.0 / (self.config.max_prototipos.max(1) as f32);
+        let mut mejor = 0usize;
+        let mut mejor_eff = f32::INFINITY;
+        let mut mejor_cos = f32::INFINITY;
+
+        for m in 0..n {
+            let d_cos = (1.0 - dot(parche, self.prototipo(m))).max(0.0);
+            let d_eff = d_cos + self.config.lambda_homeostasis * (self.frecuencias[m] - obj_f);
+            if d_eff < mejor_eff {
+                mejor_eff = d_eff;
+                mejor_cos = d_cos;
+                mejor = m;
+            }
+        }
+
+        if mejor_cos > self.config.epsilon_vis && n < self.config.max_prototipos {
+            self.insertar(parche);
+            return;
+        }
+
+        let w = self.pesos[mejor];
+        let eta = self.config.eta;
+        let inv = 1.0 / (w + eta);
+        let base = mejor * self.dim_parche;
+        let mut norm_sq = 0.0f32;
+        for i in 0..self.dim_parche {
+            let v = (w * self.prototipos[base + i] + eta * parche[i]) * inv;
+            self.prototipos[base + i] = v;
+            norm_sq += v * v;
+        }
+        if norm_sq > 1e-12 {
+            let inv_n = 1.0 / norm_sq.sqrt();
+            for i in 0..self.dim_parche {
+                self.prototipos[base + i] *= inv_n;
+            }
+        }
+        self.pesos[mejor] = w + eta;
+
+        let af = self.config.alpha_frecuencia;
+        let dec = 1.0 - af;
+        for (m, f) in self.frecuencias.iter_mut().enumerate() {
+            *f = (*f * dec) + if m == mejor { af } else { 0.0 };
+        }
+    }
+
+    fn insertar(&mut self, parche: &[f32]) {
+        self.prototipos.extend_from_slice(parche);
+        self.pesos.push(1.0);
+        self.frecuencias
+            .push(1.0 / (self.config.max_prototipos.max(1) as f32));
+        self.utilidades.push(1.0);
+    }
+
+    /// **Modulación *top-down* + Minería de Errores:**
+    /// Actualiza los pesos de utilidad $\alpha_m$ y reemplaza la fracción `fraccion_reemp`
+    /// de prototipos menos discriminativos (fondo) por nuevos parches de ejemplos mal clasificados.
+    pub fn modular_y_reemplazar_fondo(
+        &mut self,
+        etas: &[f32],
+        piso_utilidad: f32,
+        fraccion_reemp: f32,
+        parches_dificiles: &[Vec<f32>],
+    ) -> usize {
+        self.utilidades = pesos_modulacion_desde_eta(etas, piso_utilidad);
+        let n = self.num_prototipos();
+        let k_reemp = ((n as f32) * fraccion_reemp).round() as usize;
+        if k_reemp == 0 || parches_dificiles.is_empty() {
+            return 0;
+        }
+
+        // Ordenar índices por menor η² (los más parecidos a fondo inútil)
+        let mut orden: Vec<(usize, f32)> = etas.iter().copied().enumerate().collect();
+        orden.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+
+        let mut reemplazados = 0usize;
+        let paso = (parches_dificiles.len() / k_reemp.max(1)).max(1);
+        for (slot_i, &(m_idx, _)) in orden.iter().take(k_reemp).enumerate() {
+            let p_idx = (slot_i * paso) % parches_dificiles.len();
+            let nuevo = &parches_dificiles[p_idx];
+            let base = m_idx * self.dim_parche;
+            self.prototipos[base..base + self.dim_parche].copy_from_slice(nuevo);
+            self.pesos[m_idx] = 1.0;
+            self.utilidades[m_idx] = 1.0;
+            reemplazados += 1;
+        }
+        reemplazados
+    }
+
+    pub fn transformar(
+        &self,
+        img: &Imagen2D,
+        cfg_parche: &ConfigParche,
+    ) -> (MapaActivacion, EstadisticasPoda) {
+        let k = cfg_parche.tamano_k;
+        let paso = cfg_parche.paso.max(1);
+        let n_proto = self.num_prototipos();
+        let c_out = self.canales_salida();
+        let out_h = (img.alto - k) / paso + 1;
+        let out_w = (img.ancho - k) / paso + 1;
+
+        let mut datos = vec![0.0f32; out_h * out_w * c_out];
+        let mut buf = vec![0.0f32; self.dim_parche];
+        let mut tmp_zca = vec![0.0f32; self.dim_parche];
+        let mut stats = EstadisticasPoda {
+            total: out_h * out_w,
+            activos: 0,
+            podados: 0,
+        };
+
+        for fy in 0..out_h {
+            let y0 = fy * paso;
+            for fx in 0..out_w {
+                let x0 = fx * paso;
+                if extraer_parche_lcn(img, y0, x0, cfg_parche, &mut buf).is_none() {
+                    stats.podados += 1;
+                    continue;
+                }
+                if let Some(ref zca) = self.zca {
+                    if !zca.aplicar_en_sitio(&mut buf, &mut tmp_zca) {
+                        stats.podados += 1;
+                        continue;
+                    }
+                }
+                stats.activos += 1;
+                let base_out = (fy * out_w + fx) * c_out;
+                match self.config.modo {
+                    ModoActivacion::SoftThreshold { tau } => {
+                        for m in 0..n_proto {
+                            let act = (dot(&buf, self.prototipo(m)) - tau).max(0.0);
+                            if act > 0.0 {
+                                datos[base_out + m] = act * self.utilidades[m];
+                            }
+                        }
+                    }
+                    ModoActivacion::SoftThresholdAbs { tau } => {
+                        for m in 0..n_proto {
+                            let act = (dot(&buf, self.prototipo(m)).abs() - tau).max(0.0);
+                            if act > 0.0 {
+                                datos[base_out + m] = act * self.utilidades[m];
+                            }
+                        }
+                    }
+                    ModoActivacion::PolaridadDual { tau } => {
+                        for m in 0..n_proto {
+                            let d = dot(&buf, self.prototipo(m));
+                            let u = self.utilidades[m];
+                            let pos = (d - tau).max(0.0);
+                            if pos > 0.0 {
+                                datos[base_out + 2 * m] = pos * u;
+                            }
+                            let neg = (-d - tau).max(0.0);
+                            if neg > 0.0 {
+                                datos[base_out + 2 * m + 1] = neg * u;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        (
+            MapaActivacion {
+                alto: out_h,
+                ancho: out_w,
+                canales: c_out,
+                datos,
+            },
+            stats,
+        )
+    }
+}
+
+// =============================================================================
+// Capa V2 (Relacional con firma direccional + modulación top-down)
+// =============================================================================
+
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigV2 {
+    pub max_prototipos: usize,
+    pub tamano_k: usize,
+    pub paso: usize,
+    pub canales_entrada: usize,
+    pub tau_energia: f32,
+    pub gamma_firma: f32,
+    pub epsilon_vis: f32,
+    pub eta: f32,
+    pub lambda_homeostasis: f32,
+    pub alpha_frecuencia: f32,
+    pub modo: ModoActivacion,
+}
+
+impl Default for ConfigV2 {
+    fn default() -> Self {
+        Self {
+            max_prototipos: 96,
+            tamano_k: 3,
+            paso: 1,
+            canales_entrada: 96,
+            tau_energia: 0.04,
+            gamma_firma: 0.20,
+            epsilon_vis: 0.35,
+            eta: 1.0,
+            lambda_homeostasis: 0.5,
+            alpha_frecuencia: 0.002,
+            modo: ModoActivacion::SoftThreshold { tau: 0.15 },
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CapaV2 {
+    pub config: ConfigV2,
+    pub dim_vector: usize,
+    prototipos: Vec<f32>,
+    pesos: Vec<f32>,
+    frecuencias: Vec<f32>,
+    pub utilidades: Vec<f32>,
+}
+
+impl CapaV2 {
+    pub fn nueva(config: ConfigV2) -> Self {
+        let dim_vector = config.tamano_k * config.tamano_k * config.canales_entrada + 4;
+        Self {
+            config,
+            dim_vector,
+            prototipos: Vec::with_capacity(config.max_prototipos * dim_vector),
+            pesos: Vec::with_capacity(config.max_prototipos),
+            frecuencias: Vec::with_capacity(config.max_prototipos),
+            utilidades: Vec::with_capacity(config.max_prototipos),
+        }
+    }
+
+    #[inline]
+    pub fn num_prototipos(&self) -> usize {
+        self.pesos.len()
+    }
+
+    #[inline]
+    pub fn canales_salida(&self) -> usize {
+        match self.config.modo {
+            ModoActivacion::PolaridadDual { .. } => self.pesos.len() * 2,
+            _ => self.pesos.len(),
+        }
+    }
+
+    #[inline]
+    pub fn prototipo(&self, idx: usize) -> &[f32] {
+        let base = idx * self.dim_vector;
+        &self.prototipos[base..base + self.dim_vector]
+    }
+
+    pub fn extraer_parche_v2(
+        &self,
+        mapa: &MapaActivacion,
+        y0: usize,
+        x0: usize,
+        buf: &mut [f32],
+    ) -> bool {
+        let k = self.config.tamano_k;
+        let c = mapa.canales;
+        let dim_c = k * k * c;
+        let mut idx = 0usize;
+        let mut e_tot = 0.0f32;
+        let mut e_sq = 0.0f32;
+        let mut e_izq = 0.0f32;
+        let mut e_der = 0.0f32;
+        let mut e_sup = 0.0f32;
+        let mut e_inf = 0.0f32;
+        let mut norm_c_sq = 0.0f32;
+        let mitad = (k as f32 - 1.0) * 0.5;
+
+        for dy in 0..k {
+            let wy = dy as f32 - mitad;
+            for dx in 0..k {
+                let wx = dx as f32 - mitad;
+                let celda = mapa.celda(y0 + dy, x0 + dx);
+                let mut ec = 0.0f32;
+                for &v in celda {
+                    buf[idx] = v;
+                    idx += 1;
+                    ec += v;
+                    norm_c_sq += v * v;
+                }
+                e_tot += ec;
+                e_sq += ec * ec;
+                if wx < 0.0 {
+                    e_izq += ec;
+                } else if wx > 0.0 {
+                    e_der += ec;
+                }
+                if wy < 0.0 {
+                    e_sup += ec;
+                } else if wy > 0.0 {
+                    e_inf += ec;
+                }
+            }
+        }
+
+        if e_tot < self.config.tau_energia || norm_c_sq <= 1e-12 {
+            return false;
+        }
+        let inv_nc = 1.0 / norm_c_sq.sqrt();
+        for v in &mut buf[..dim_c] {
+            *v *= inv_nc;
+        }
+
+        let inv_celdas = 1.0 / ((k * k) as f32);
+        let mu = e_tot * inv_celdas;
+        let delta = (e_sq * inv_celdas - mu * mu).max(0.0).sqrt();
+        let denom = e_tot + 1e-6;
+        let mut firma = [mu, delta, (e_der - e_izq) / denom, (e_inf - e_sup) / denom];
+        let nf_sq: f32 = firma.iter().map(|v| v * v).sum();
+        if nf_sq > 1e-12 && self.config.gamma_firma > 0.0 {
+            let esc = self.config.gamma_firma / nf_sq.sqrt();
+            for f in &mut firma {
+                *f *= esc;
+            }
+        } else {
+            firma = [0.0; 4];
+        }
+        buf[dim_c..dim_c + 4].copy_from_slice(&firma);
+
+        let inv_tot = 1.0 / (1.0 + self.config.gamma_firma * self.config.gamma_firma).sqrt();
+        for v in buf.iter_mut() {
+            *v *= inv_tot;
+        }
+        true
+    }
+
+    pub fn muestrear_desde_mapas(
+        &self,
+        mapas: &[MapaActivacion],
+        max_parches: usize,
+        semilla: u64,
+    ) -> Vec<Vec<f32>> {
+        if mapas.is_empty() || max_parches == 0 {
+            return Vec::new();
+        }
+        let k = self.config.tamano_k;
+        let paso = self.config.paso.max(1);
+        let mut rng = RngLigero::nuevo(semilla);
+        let mut muestra = Vec::with_capacity(max_parches);
+        let mut buf = vec![0.0f32; self.dim_vector];
+        let max_intentos = max_parches.saturating_mul(10).max(5_000);
+
+        for _ in 0..max_intentos {
+            if muestra.len() >= max_parches {
+                break;
+            }
+            let mapa = &mapas[rng.rango_usize(mapas.len())];
+            if mapa.alto < k || mapa.ancho < k {
+                continue;
+            }
+            let out_h = (mapa.alto - k) / paso + 1;
+            let out_w = (mapa.ancho - k) / paso + 1;
+            let y0 = rng.rango_usize(out_h) * paso;
+            let x0 = rng.rango_usize(out_w) * paso;
+            if self.extraer_parche_v2(mapa, y0, x0, &mut buf) {
+                muestra.push(buf.clone());
+            }
+        }
+        muestra
+    }
+
+    pub fn entrenar_diccionario(&mut self, muestra: &[Vec<f32>], pasadas: usize) {
+        for _ in 0..pasadas.max(1) {
+            for v in muestra {
+                self.aprender_vector(v);
+            }
+        }
+    }
+
+    fn aprender_vector(&mut self, vec_unit: &[f32]) {
+        let n = self.num_prototipos();
+        if n == 0 {
+            self.insertar(vec_unit);
+            return;
+        }
+        let obj_f = 1.0 / (self.config.max_prototipos.max(1) as f32);
+        let mut mejor = 0usize;
+        let mut mejor_eff = f32::INFINITY;
+        let mut mejor_cos = f32::INFINITY;
+        for m in 0..n {
+            let d_cos = (1.0 - dot(vec_unit, self.prototipo(m))).max(0.0);
+            let d_eff = d_cos + self.config.lambda_homeostasis * (self.frecuencias[m] - obj_f);
+            if d_eff < mejor_eff {
+                mejor_eff = d_eff;
+                mejor_cos = d_cos;
+                mejor = m;
+            }
+        }
+        if mejor_cos > self.config.epsilon_vis && n < self.config.max_prototipos {
+            self.insertar(vec_unit);
+            return;
+        }
+        let w = self.pesos[mejor];
+        let eta = self.config.eta;
+        let inv = 1.0 / (w + eta);
+        let base = mejor * self.dim_vector;
+        let mut norm_sq = 0.0f32;
+        for i in 0..self.dim_vector {
+            let v = (w * self.prototipos[base + i] + eta * vec_unit[i]) * inv;
+            self.prototipos[base + i] = v;
+            norm_sq += v * v;
+        }
+        if norm_sq > 1e-12 {
+            let inv_n = 1.0 / norm_sq.sqrt();
+            for i in 0..self.dim_vector {
+                self.prototipos[base + i] *= inv_n;
+            }
+        }
+        self.pesos[mejor] = w + eta;
+
+        let af = self.config.alpha_frecuencia;
+        let dec = 1.0 - af;
+        for (m, f) in self.frecuencias.iter_mut().enumerate() {
+            *f = (*f * dec) + if m == mejor { af } else { 0.0 };
+        }
+    }
+
+    fn insertar(&mut self, vec_unit: &[f32]) {
+        self.prototipos.extend_from_slice(vec_unit);
+        self.pesos.push(1.0);
+        self.frecuencias
+            .push(1.0 / (self.config.max_prototipos.max(1) as f32));
+        self.utilidades.push(1.0);
+    }
+
+    pub fn modular_utilidades(&mut self, etas: &[f32], piso: f32) {
+        self.utilidades = pesos_modulacion_desde_eta(etas, piso);
+    }
+
+    pub fn transformar(&self, mapa_v1: &MapaActivacion) -> MapaActivacion {
+        let k = self.config.tamano_k;
+        let paso = self.config.paso.max(1);
+        let n_proto = self.num_prototipos();
+        let out_h = (mapa_v1.alto - k) / paso + 1;
+        let out_w = (mapa_v1.ancho - k) / paso + 1;
+        let mut datos = vec![0.0f32; out_h * out_w * n_proto];
+        let mut buf = vec![0.0f32; self.dim_vector];
+
+        for fy in 0..out_h {
+            let y0 = fy * paso;
+            for fx in 0..out_w {
+                let x0 = fx * paso;
+                if !self.extraer_parche_v2(mapa_v1, y0, x0, &mut buf) {
+                    continue;
+                }
+                let base_out = (fy * out_w + fx) * n_proto;
+                match self.config.modo {
+                    ModoActivacion::SoftThreshold { tau } => {
+                        for m in 0..n_proto {
+                            let act = (dot(&buf, self.prototipo(m)) - tau).max(0.0);
+                            if act > 0.0 {
+                                datos[base_out + m] = act * self.utilidades[m];
+                            }
+                        }
+                    }
+                    ModoActivacion::SoftThresholdAbs { tau }
+                    | ModoActivacion::PolaridadDual { tau } => {
+                        for m in 0..n_proto {
+                            let act = (dot(&buf, self.prototipo(m)).abs() - tau).max(0.0);
+                            if act > 0.0 {
+                                datos[base_out + m] = act * self.utilidades[m];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        MapaActivacion {
+            alto: out_h,
+            ancho: out_w,
+            canales: n_proto,
+            datos,
+        }
+    }
+}
+
+#[inline]
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut acc = 0.0f32;
+    for (x, y) in a.iter().zip(b.iter()) {
+        acc += x * y;
+    }
+    acc
+}
+

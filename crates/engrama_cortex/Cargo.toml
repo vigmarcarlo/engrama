@@ -1,0 +1,9 @@
+[package]
+name = "engrama_cortex"
+version = "0.1.0"
+edition = "2021"
+description = "Engrama Cortex: motor visual multicapa con modulación top-down, ProyectorMahalanobis (v6) y refinamiento local por épocas sin retropropagación global."
+
+[dependencies]
+engrama_core = { path = "../engrama_core" }
+

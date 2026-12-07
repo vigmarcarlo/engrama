@@ -1,0 +1,48 @@
+# === Rust build artifacts ===
+**/target/
+**/*.rs.bk
+Cargo.lock
+
+# === Python & Virtualenvs ===
+**/__pycache__/
+**/*.py[cod]
+**/.venv/
+**/venv/
+*.egg-info/
+
+# === Artefactos binarios compilados / modelos serializados ===
+*.so
+*.dylib
+*.dll
+*.eng
+
+# === Datasets descargados (reproducibles vía scripts preparar_datos*.py) ===
+**/data/
+*.bin
+*.npz
+*.parquet
+*.csv
+*.tar
+*.zip
+
+# === Artefactos temporales de entrenamiento / experimentos ===
+catboost_info/
+
+# === Archivo histórico y directorios locales privados ===
+archive/
+apps/competencias/
+apps/demo_lienzo_vivo/
+crates/engrama_core/python/bench_c3_engrama_v6.py
+
+# === LaTeX temporals ===
+docs/paper/*.aux
+docs/paper/*.log
+docs/paper/*.out
+docs/paper/*.toc
+docs/paper/*.synctex.gz
+
+# === OS / IDE ===
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

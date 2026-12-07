@@ -1,0 +1,12 @@
+[package]
+name = "engrama_core"
+version = "0.6.0"
+edition = "2021"
+description = "Núcleo Engramático v6 en Rust puro (std): perfiles de configuración, ResultadoInferencia con confianza, IndiceIVF exacto, Mahalanobis, Residual y C-ABI."
+
+[lib]
+name = "engrama_core"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+
