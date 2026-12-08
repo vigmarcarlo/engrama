@@ -169,3 +169,9 @@ En la corrida completa con GLVQ (`50k×2` / `10k`, `V1=128 + V2=96`, `1,120D`, `
 7. Lazebnik, S., Schmid, C., & Ponce, J. (2006). Beyond bags of features: Spatial pyramid matching for recognizing natural scene categories. *CVPR*, 2169–2178.
 8. Sato, A., & Yamada, K. (1995). Generalized learning vector quantization. *NeurIPS*, 8, 423–429.
 
+
+---
+
+## Extensión `engrama_cortex v0.2.1`: `CapaV2Dispersa`, `CG-Ridge` y Bucle Cortical-Hipocampal
+
+En `v0.2.1`, `CapaV2Dispersa` introduce inhibición lateral `k-WTA` en formato CSR (`>96%` ceros reales), pooling híbrido `Max + L2`, consenso geométrico (`EnrutamientoGeometrico::modular_logits`) y transformación de Hellinger ($\sqrt{\cdot}$). Al reemplazar Gram+Cholesky por **Gradiente Conjugado matricial-libre (`CG-Ridge`)** con acumulación `f64` (`0 MB` de matriz de Gram), `ridge` sobre `6,144D` baja de `121.2 s` a **`15.64 s`**, alcanzando **`75.31%` Flip TTA** (`74.32%` estándar) en `CIFAR-10` con `50k×1` vistas en **`156.9 s`** y **`3.20 GB`** de RAM pico. El bucle condicional `inferir_con_bucle_core` (acoplado a `engrama_core v0.7.1`) dispara la 2da pasada focalizada solo en `3.8%` de imágenes limpias (`80.20%`, `p50 = 636 µs`), escalando a `22.0%` bajo ruido ($\sigma=0.20$) y `38.6%` bajo oclusión `8×8` (`+0.40 pts`, `p50 = 697 µs`).

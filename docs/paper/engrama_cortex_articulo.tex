@@ -139,12 +139,16 @@ N3: Full Cortex (ZCA + $\eta^2$ + Min.\ + GLVQ) & 25k / 5k & 59.18\% & --- & $+1
 Cortex Full GLVQ (V1=128 + V2=96) & 50k$\times$2 / 10k & 62.30\% & --- & 6.25\,s/\'ep.\ (1.85\,ms/foto) \\
 \texttt{CabezaResidual} 256$\to$512 dual (2{,}048D) & 50k$\times$2 / 10k & 70.52\% & 71.52\% & 304.9\,s · 2.75\,GB RAM \\
 \textbf{\texttt{CabezaResidual} 512$\to$1{,}024 dual (4{,}096D)} & \textbf{50k$\times$2 / 10k} & \textbf{73.87\%} & \textbf{74.87\%} & \textbf{713.3\,s · 3.61\,GB · 0\,VRAM} \\
+\textbf{\texttt{v0.2.1}: V1(512)+V2Dispersa(256)+Enrut.+CG-Ridge} & \textbf{50k$\times$1 / 10k} & \textbf{74.32\%} & \textbf{75.31\%} & \textbf{156.9\,s (ridge 15.6\,s) · 3.20\,GB} \\
 \bottomrule
 \end{tabular}%
 }
 \end{table}
 
 En la configuraci\'on de 512 filtros duales (Tabla~\ref{tab:v2}), el diccionario V1+ZCA se ajusta en 9.88\,s, los 640 prototipos residuales entrenan 6 \'epocas sobre 100{,}000 vistas en solo 11.20\,s y la inferencia de la cabeza sobre 10{,}000 fotos toma 177.7\,ms (0.018\,ms/foto), aportando ganancia positiva consistente sobre Ridge puro tanto en est\'andar ($+0.34\%$: $73.53\% \to 73.87\%$) como con TTA ($+0.24\%$: $74.63\% \to 74.87\%$).
+
+\subsection*{Extensi\'on \texttt{engrama\_cortex v0.2.1}: \texttt{CapaV2Dispersa}, \texttt{CG-Ridge} y Bucle Cortical-Hipocampal}
+En \texttt{v0.2.1}, \texttt{CapaV2Dispersa} aplica inhibici\'on lateral \texttt{k-WTA} en formato CSR ($>96\%$ ceros reales), pooling h\'ibrido $\text{Max}+L_2$, consenso geom\'etrico (\texttt{EnrutamientoGeometrico::modular\_logits}) y transformaci\'on de Hellinger ($\sqrt{\cdot}$). Al sustituir la factorizaci\'on Cholesky $O(D^3)$ por \textbf{Gradiente Conjugado matricial-libre (\texttt{CG-Ridge})} con acumulaci\'on \texttt{f64} ($0\,\text{MB}$ de matriz de Gram), el ajuste sobre $6{,}144\text{D}$ baja de 121.2\,s a \textbf{15.64\,s}, alcanzando \textbf{75.31\%} Flip TTA en CIFAR-10 con la mitad de vistas de entrenamiento ($50\text{k}\times 1$) y \textbf{3.20\,GB} de RAM pico. Asimismo, el bucle condicional \texttt{inferir\_con\_bucle\_core} (acoplado a \texttt{engrama\_core v0.7.1}) dispara selectivamente una segunda pasada focalizada en \textit{Fashion-MNIST}: solo \textbf{3.8\%} de las muestras en im\'agenes limpias (80.20\%, $p_{50}=636\,\mu$s), subiendo a \textbf{22.0\%} bajo ruido ($\sigma=0.20$) y \textbf{38.6\%} bajo oclusi\'on $8\times 8$ ($+0.40$ pts, $p_{50}=697\,\mu$s).
 
 \section{Discusi\'on y Conclusiones}
 \texttt{Engrama Cortex} demuestra que la percepci\'on visual sin retropropagaci\'on global en Rust puro alcanza un rango publicable en escenas RGB naturales (\textbf{74.87\%} en CIFAR-10) y solidez pr\'actica en visi\'on \textit{edge} y aprendizaje continuo sin \textit{replay} (\textbf{79.30\%} en \textit{Split-Fashion-MNIST} sobre p\'ixeles crudos en 26\,s). Con honestidad cient\'ifica, las redes convolucionales profundas con gradientes en GPU siguen liderando en escenas abiertas complejas ($>90\%$ en CIFAR-10); por ello, \texttt{Engrama Cortex} y \texttt{engrama\_core} ofrecen dos rutas complementarias: percepci\'on local pura en CPU sin dependencias cuando no hay GPU o se exige aprendizaje continuo \textit{on-device}, y acoplamiento h\'ibrido sobre \textit{embeddings} congelados cuando se dispone de modelos fundacionales previos.

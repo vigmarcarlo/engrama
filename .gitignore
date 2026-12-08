@@ -9,12 +9,17 @@ Cargo.lock
 **/.venv/
 **/venv/
 *.egg-info/
+dist/
+build/
 
 # === Artefactos binarios compilados / modelos serializados ===
 *.so
 *.dylib
 *.dll
 *.eng
+python/engrama/_lib/*.so
+python/engrama/_lib/*.dylib
+python/engrama/_lib/*.dll
 
 # === Datasets descargados (reproducibles vía scripts preparar_datos*.py) ===
 **/data/

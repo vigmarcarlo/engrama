@@ -52,3 +52,4 @@
 | **Aislamiento Multi-Contexto (`Δhechos = 0`)** | `ctx=101 → prenda_0 (conf=0.665)` · `ctx=202 → prenda_6 (conf=0.528)` |
 | **Traza OOD verificada (`.explicar()`)** | `estado=Abstencion clase=Some(5) confianza=0.0029 ood=true ganador=Some(300) consolidado=false alfa=[m2:1.000]` |
 | **Traza Multi-Contexto verificada** | `estado=ResonanciaRbf clase=Some(0) confianza=0.6651 ood=false ganador=Some(504) consolidado=true ctx=101 alfa=[m2:1.000]` |
+
