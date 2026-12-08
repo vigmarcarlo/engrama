@@ -17,6 +17,7 @@ pub enum EngramaError {
     DimensionIncompatible { esperada: usize, recibida: usize },
     IoError(String),
     FormatoInvalido(String),
+    CorrupcionDatos(String),
 }
 
 impl fmt::Display for EngramaError {
@@ -41,6 +42,7 @@ impl fmt::Display for EngramaError {
             ),
             Self::IoError(msg) => write!(f, "error de E/S: {msg}"),
             Self::FormatoInvalido(msg) => write!(f, "formato .eng inválido: {msg}"),
+            Self::CorrupcionDatos(msg) => write!(f, "corrupción de datos detectada: {msg}"),
         }
     }
 }
