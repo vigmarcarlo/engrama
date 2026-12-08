@@ -3,6 +3,8 @@
 use std::thread;
 use std::time::Instant;
 
+use rayon::prelude::*;
+
 use engrama_core::{MotorMultifaceta, ResultadoMultifaceta, SenalModulatoria};
 
 use crate::cabeza_epocas::{CabezaCortex, ConfigCabezaCortex, ResumenEpoca};
@@ -106,48 +108,35 @@ impl EngramaCortex {
         }
     }
 
-    /// Extrae descriptores SPM directamente en `f32` nativo (sin conversión `f32 -> f64`).
+    /// Extrae descriptores SPM directamente en `f32` nativo con `rayon` (sin conversión `f32 -> f64`).
     pub fn extraer_lote_paralelo_f32(&self, imagenes: &[Imagen2D]) -> (Vec<f32>, usize) {
         let n = imagenes.len();
         let dim = self.dimension_descriptor();
-        let hilos = self.config.num_hilos.max(1).min(n.max(1));
-        let tam_bloque = (n + hilos - 1) / hilos;
+        let partes: Vec<Vec<f32>> = imagenes
+            .par_iter()
+            .map(|img| {
+                let (mapa_v1, _) = self.v1.transformar(img, &self.config.parche);
+                let pool_v1 = self.config.pool_v1.aplicar(&mapa_v1);
+                let mapa_v2 = self.v2.transformar(&pool_v1);
+                let pool_v2 = self.config.pool_v2.aplicar(&mapa_v2);
 
-        let partes: Vec<Vec<f32>> = thread::scope(|s| {
-            let mut handles = Vec::with_capacity(hilos);
-            for chunk in imagenes.chunks(tam_bloque) {
-                handles.push(s.spawn(move || {
-                    let mut desc_buf = Vec::with_capacity(chunk.len() * dim);
-                    for img in chunk {
-                        let (mapa_v1, _) = self.v1.transformar(img, &self.config.parche);
-                        let pool_v1 = self.config.pool_v1.aplicar(&mapa_v1);
-                        let mapa_v2 = self.v2.transformar(&pool_v1);
-                        let pool_v2 = self.config.pool_v2.aplicar(&mapa_v2);
-
-                        let d2 = self.config.spm_v2.codificar_f32(&pool_v2);
-                        if self.config.incluir_skip_v1 {
-                            let mut d1 = self.config.spm_v1.codificar_f32(&pool_v1);
-                            d1.extend_from_slice(&d2);
-                            let n2: f32 = d1.iter().map(|v| v * v).sum();
-                            if n2 > 1e-12 {
-                                let inv = 1.0 / n2.sqrt();
-                                for v in &mut d1 {
-                                    *v *= inv;
-                                }
-                            }
-                            desc_buf.extend_from_slice(&d1);
-                        } else {
-                            desc_buf.extend_from_slice(&d2);
+                let d2 = self.config.spm_v2.codificar_f32(&pool_v2);
+                if self.config.incluir_skip_v1 {
+                    let mut d1 = self.config.spm_v1.codificar_f32(&pool_v1);
+                    d1.extend_from_slice(&d2);
+                    let n2: f32 = d1.iter().map(|v| v * v).sum();
+                    if n2 > 1e-12 {
+                        let inv = 1.0 / n2.sqrt();
+                        for v in &mut d1 {
+                            *v *= inv;
                         }
                     }
-                    desc_buf
-                }));
-            }
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("hilo extracción Cortex f32 falló"))
-                .collect()
-        });
+                    d1
+                } else {
+                    d2
+                }
+            })
+            .collect();
 
         let mut matriz = Vec::with_capacity(n * dim);
         for d in partes {

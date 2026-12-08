@@ -2,6 +2,8 @@
 //! **modulación *top-down* por utilidad discriminativa ($\eta^2$)** y
 //! reemplazo de prototipos de fondo por parches de ejemplos difíciles (*hard-example mining*).
 
+use rayon::prelude::*;
+
 use crate::parche::{
     extraer_parche_lcn, BlanqueadorZca, ConfigParche, EstadisticasPoda, Imagen2D, RngLigero,
 };
@@ -289,33 +291,55 @@ impl CapaV1 {
 
         for iter in 0..iteraciones.max(1) {
             let cent_ref = &centroides;
-            let partes: Vec<(Vec<f32>, Vec<usize>)> = std::thread::scope(|s| {
-                let mut hs = Vec::with_capacity(h_eff);
-                for chunk in muestra.chunks(bloque) {
-                    hs.push(s.spawn(move || {
-                        let mut sumas = vec![0.0f32; m * d];
-                        let mut cuentas = vec![0usize; m];
-                        for p in chunk {
-                            let mut best_c = 0usize;
-                            let mut best_dot = f32::NEG_INFINITY;
-                            for c in 0..m {
-                                let v = dot(p, &cent_ref[c * d..(c + 1) * d]);
-                                if v > best_dot {
-                                    best_dot = v;
-                                    best_c = c;
-                                }
-                            }
-                            cuentas[best_c] += 1;
-                            let dst = &mut sumas[best_c * d..(best_c + 1) * d];
-                            for i in 0..d {
-                                dst[i] += p[i];
+            let partes: Vec<(Vec<f32>, Vec<usize>)> = muestra
+                .par_chunks(bloque)
+                .map(|chunk| {
+                    let mut sumas = vec![0.0f32; m * d];
+                    let mut cuentas = vec![0usize; m];
+                    let b = chunk.len();
+                    let mut p_mat = vec![0.0f32; b * d];
+                    for (bi, p) in chunk.iter().enumerate() {
+                        p_mat[bi * d..(bi + 1) * d].copy_from_slice(p);
+                    }
+                    let mut scores = vec![0.0f32; b * m];
+                    unsafe {
+                        matrixmultiply::sgemm(
+                            b,
+                            d,
+                            m,
+                            1.0,
+                            p_mat.as_ptr(),
+                            d as isize,
+                            1,
+                            cent_ref.as_ptr(),
+                            1,
+                            d as isize,
+                            0.0,
+                            scores.as_mut_ptr(),
+                            m as isize,
+                            1,
+                        );
+                    }
+                    for bi in 0..b {
+                        let row = &scores[bi * m..(bi + 1) * m];
+                        let mut best_c = 0usize;
+                        let mut best_dot = f32::NEG_INFINITY;
+                        for (c, &v) in row.iter().enumerate() {
+                            if v > best_dot {
+                                best_dot = v;
+                                best_c = c;
                             }
                         }
-                        (sumas, cuentas)
-                    }));
-                }
-                hs.into_iter().map(|h| h.join().unwrap()).collect()
-            });
+                        cuentas[best_c] += 1;
+                        let dst = &mut sumas[best_c * d..(best_c + 1) * d];
+                        let p = &chunk[bi];
+                        for i in 0..d {
+                            dst[i] += p[i];
+                        }
+                    }
+                    (sumas, cuentas)
+                })
+                .collect();
 
             let mut sumas_g = vec![0.0f32; m * d];
             let mut cuentas_g = vec![0usize; m];
@@ -461,7 +485,6 @@ impl CapaV1 {
         let d = self.dim_parche;
         let mut datos = vec![0.0f32; out_h * out_w * c_out];
         let mut buf = vec![0.0f32; d];
-        let mut tmp_zca = vec![0.0f32; d];
         let mut stats = EstadisticasPoda {
             total: out_h * out_w,
             activos: 0,
@@ -469,10 +492,11 @@ impl CapaV1 {
         };
 
         let max_p = out_h * out_w;
-        let mut parches_activos: Vec<f32> = Vec::with_capacity(max_p * d);
-        let mut pos_activas: Vec<usize> = Vec::with_capacity(max_p);
+        let mut parches_raw: Vec<f32> = Vec::with_capacity(max_p * d);
+        let mut pos_raw: Vec<usize> = Vec::with_capacity(max_p);
         let usar_fusion = self.prototipos_eff.is_some();
 
+        // 1. Extraer parches LCN activos (poda de fondo nativa)
         for fy in 0..out_h {
             let y0 = fy * paso;
             for fx in 0..out_w {
@@ -481,21 +505,91 @@ impl CapaV1 {
                     stats.podados += 1;
                     continue;
                 }
-                if !usar_fusion {
-                    if let Some(ref zca) = self.zca {
-                        if !zca.aplicar_en_sitio(&mut buf, &mut tmp_zca) {
-                            stats.podados += 1;
-                            continue;
-                        }
-                    }
-                }
-                stats.activos += 1;
-                pos_activas.push((fy * out_w + fx) * c_out);
-                parches_activos.extend_from_slice(&buf);
+                pos_raw.push((fy * out_w + fx) * c_out);
+                parches_raw.extend_from_slice(&buf);
             }
         }
 
-        // Proyección única en bloques de 4 parches (usando W_eff = W_proto * M_ZCA si está fusionada)
+        let n_raw = pos_raw.len();
+        if n_raw == 0 || n_proto == 0 {
+            return (
+                MapaActivacion {
+                    alto: out_h,
+                    ancho: out_w,
+                    canales: c_out,
+                    datos,
+                },
+                stats,
+            );
+        }
+
+        // 2. Blanqueo ZCA por lotes con una sola llamada a `matrixmultiply::sgemm`
+        let (parches_activos, pos_activas) = if !usar_fusion {
+            if let Some(ref zca) = self.zca {
+                // Centrar parches respecto a zca.media
+                for p in 0..n_raw {
+                    let row = &mut parches_raw[p * d..(p + 1) * d];
+                    for j in 0..d {
+                        row[j] -= zca.media[j];
+                    }
+                }
+                let mut z_mat = vec![0.0f32; n_raw * d];
+                unsafe {
+                    matrixmultiply::sgemm(
+                        n_raw,
+                        d,
+                        d,
+                        1.0,
+                        parches_raw.as_ptr(),
+                        d as isize,
+                        1,
+                        zca.matriz_w.as_ptr(),
+                        1,
+                        d as isize,
+                        0.0,
+                        z_mat.as_mut_ptr(),
+                        d as isize,
+                        1,
+                    );
+                }
+                let mut p_ok = Vec::with_capacity(n_raw * d);
+                let mut pos_ok = Vec::with_capacity(n_raw);
+                for p in 0..n_raw {
+                    let row = &z_mat[p * d..(p + 1) * d];
+                    let norm_sq: f32 = row.iter().map(|v| v * v).sum();
+                    if norm_sq <= 1e-12 {
+                        stats.podados += 1;
+                        continue;
+                    }
+                    let inv = 1.0 / norm_sq.sqrt();
+                    pos_ok.push(pos_raw[p]);
+                    for &v in row {
+                        p_ok.push(v * inv);
+                    }
+                }
+                (p_ok, pos_ok)
+            } else {
+                (parches_raw, pos_raw)
+            }
+        } else {
+            (parches_raw, pos_raw)
+        };
+
+        let n_act = pos_activas.len();
+        stats.activos = n_act;
+        if n_act == 0 {
+            return (
+                MapaActivacion {
+                    alto: out_h,
+                    ancho: out_w,
+                    canales: c_out,
+                    datos,
+                },
+                stats,
+            );
+        }
+
+        // 3. Proyección matriz-matriz P (n_act × d) * W^T (d × n_proto) con `matrixmultiply::sgemm`
         let w_mat: &[f32] = self
             .prototipos_eff
             .as_deref()
@@ -506,61 +600,35 @@ impl CapaV1 {
             None
         };
 
-        let n_act = pos_activas.len();
-        let mut p_idx = 0usize;
-        while p_idx + 4 <= n_act {
-            let p0 = &parches_activos[p_idx * d..(p_idx + 1) * d];
-            let p1 = &parches_activos[(p_idx + 1) * d..(p_idx + 2) * d];
-            let p2 = &parches_activos[(p_idx + 2) * d..(p_idx + 3) * d];
-            let p3 = &parches_activos[(p_idx + 3) * d..(p_idx + 4) * d];
-            let b0 = pos_activas[p_idx];
-            let b1 = pos_activas[p_idx + 1];
-            let b2 = pos_activas[p_idx + 2];
-            let b3 = pos_activas[p_idx + 3];
-
-            for m in 0..n_proto {
-                let w = &w_mat[m * d..(m + 1) * d];
-                let u = self.utilidades[m];
-                let bm = sesgos.map_or(0.0, |sb| sb[m]);
-                let c0 = dot(p0, w) + bm;
-                let c1 = dot(p1, w) + bm;
-                let c2 = dot(p2, w) + bm;
-                let c3 = dot(p3, w) + bm;
-                match self.config.modo {
-                    ModoActivacion::SoftThreshold { tau } => {
-                        datos[b0 + m] = (c0 - tau).max(0.0) * u;
-                        datos[b1 + m] = (c1 - tau).max(0.0) * u;
-                        datos[b2 + m] = (c2 - tau).max(0.0) * u;
-                        datos[b3 + m] = (c3 - tau).max(0.0) * u;
-                    }
-                    ModoActivacion::SoftThresholdAbs { tau } => {
-                        datos[b0 + m] = (c0.abs() - tau).max(0.0) * u;
-                        datos[b1 + m] = (c1.abs() - tau).max(0.0) * u;
-                        datos[b2 + m] = (c2.abs() - tau).max(0.0) * u;
-                        datos[b3 + m] = (c3.abs() - tau).max(0.0) * u;
-                    }
-                    ModoActivacion::PolaridadDual { tau } => {
-                        datos[b0 + 2 * m] = (c0 - tau).max(0.0) * u;
-                        datos[b0 + 2 * m + 1] = (-c0 - tau).max(0.0) * u;
-                        datos[b1 + 2 * m] = (c1 - tau).max(0.0) * u;
-                        datos[b1 + 2 * m + 1] = (-c1 - tau).max(0.0) * u;
-                        datos[b2 + 2 * m] = (c2 - tau).max(0.0) * u;
-                        datos[b2 + 2 * m + 1] = (-c2 - tau).max(0.0) * u;
-                        datos[b3 + 2 * m] = (c3 - tau).max(0.0) * u;
-                        datos[b3 + 2 * m + 1] = (-c3 - tau).max(0.0) * u;
-                    }
-                }
-            }
-            p_idx += 4;
+        let mut scores = vec![0.0f32; n_act * n_proto];
+        unsafe {
+            matrixmultiply::sgemm(
+                n_act,
+                d,
+                n_proto,
+                1.0,
+                parches_activos.as_ptr(),
+                d as isize,
+                1,
+                w_mat.as_ptr(),
+                1,
+                d as isize,
+                0.0,
+                scores.as_mut_ptr(),
+                n_proto as isize,
+                1,
+            );
         }
-        while p_idx < n_act {
-            let p0 = &parches_activos[p_idx * d..(p_idx + 1) * d];
+
+        // 4. Activación no lineal + modulación utilidades sobre la matriz de scores
+        for p_idx in 0..n_act {
             let base_out = pos_activas[p_idx];
+            let s_row = &scores[p_idx * n_proto..(p_idx + 1) * n_proto];
             match self.config.modo {
                 ModoActivacion::SoftThreshold { tau } => {
                     for m in 0..n_proto {
                         let bm = sesgos.map_or(0.0, |sb| sb[m]);
-                        let act = (dot(p0, &w_mat[m * d..(m + 1) * d]) + bm - tau).max(0.0);
+                        let act = (s_row[m] + bm - tau).max(0.0);
                         if act > 0.0 {
                             datos[base_out + m] = act * self.utilidades[m];
                         }
@@ -569,7 +637,7 @@ impl CapaV1 {
                 ModoActivacion::SoftThresholdAbs { tau } => {
                     for m in 0..n_proto {
                         let bm = sesgos.map_or(0.0, |sb| sb[m]);
-                        let act = ((dot(p0, &w_mat[m * d..(m + 1) * d]) + bm).abs() - tau).max(0.0);
+                        let act = ((s_row[m] + bm).abs() - tau).max(0.0);
                         if act > 0.0 {
                             datos[base_out + m] = act * self.utilidades[m];
                         }
@@ -578,7 +646,7 @@ impl CapaV1 {
                 ModoActivacion::PolaridadDual { tau } => {
                     for m in 0..n_proto {
                         let bm = sesgos.map_or(0.0, |sb| sb[m]);
-                        let v = dot(p0, &w_mat[m * d..(m + 1) * d]) + bm;
+                        let v = s_row[m] + bm;
                         let u = self.utilidades[m];
                         let pos = (v - tau).max(0.0);
                         if pos > 0.0 {
@@ -591,7 +659,6 @@ impl CapaV1 {
                     }
                 }
             }
-            p_idx += 1;
         }
 
         (

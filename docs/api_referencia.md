@@ -1,13 +1,13 @@
-# Referencia Técnica de API — Arquitectura Engramática (`v0.7.1` / `v0.2.1`)
+# Referencia Técnica de API — Arquitectura Engramática (`v0.8.0` / `v0.3.0`)
 
-## 1. Frontera de Precisión Numérica (`f64` vs `f32`)
+## 1. Frontera de Precisión Numérica y Motor Numérico (`faer` + `matrixmultiply` + `rayon`)
 
-| Componente | Precisión Nativa | Justificación |
+| Componente | Precisión Nativa | Motor Numérico (100% Rust puro) |
 | :--- | :---: | :--- |
-| `engrama_core::Engrama` (núcleo histórico v0.6) | `f64` | Paridad exacta con pruebas v1–v6 y estabilidad en tablas pequeñas. |
-| `engrama_core::MotorMultifaceta` (`v0.7.0–v0.7.1`) | `f32` (momentos Welford en `f64`) | Alineación directa *zero-copy* con NumPy/embeddings LLM y mitad de RAM. |
-| `engrama_cortex` (`v0.2.1`, `CapaV1`, `CapaV2Dispersa`, `EnrutamientoGeometrico`) | `f32` (acumulación CG-Ridge en `f64`) | Rendimiento AVX2/FMA en CPU sin cancelación numérica en Gradiente Conjugado. |
-| `engrama_ffi` (C-ABI `cdylib`) | `*const f32` contiguo | Transferencia *zero-copy* desde `np.ascontiguousarray(..., dtype=np.float32)`. |
+| `engrama_core::Engrama` (`v0.8.0`, compat. v0.6) | `f64` | `faer 0.20` (`cholesky` + triangular solve) |
+| `engrama_core::MotorMultifaceta` (`v0.8.0`) | `f32` (momentos Welford en `f64`) | `faer 0.20` + `rayon` (consolidación y lotes paralelos) |
+| `engrama_cortex` (`v0.3.0`) | `f32` (acumulación CG-Ridge en `f64`) | `matrixmultiply 0.3` (`sgemm` AVX2/FMA) + `rayon` |
+| `engrama_ffi` (`v0.8.0`, C-ABI `cdylib`) | `*const f32` contiguo | *Zero-copy* NumPy + `rayon` para inferencia por lotes |
 
 Al cargar un archivo `.eng` v1 o v2 (`f64`) desde `MotorMultifaceta::cargar_archivo`, cada prototipo se promueve automáticamente a `EngramaMultifaceta` en `f32` con `modalidad_id = 0`.
 
@@ -89,3 +89,4 @@ Campos registrados en cada llamada a `inferir` / `inferir_modulado`:
 * `verificar_y_recuperar_modulado(embedding, contexto_id=0, priming_etiquetas=None, temperatura_rbf=1.0) -> (decision, confianza, es_ood, metadatos, traza)`
 * `consolidar(umbral_similitud=1.5, min_soporte=2) -> ResumenConsolidacion`
 * `guardar_v3(ruta)`
+

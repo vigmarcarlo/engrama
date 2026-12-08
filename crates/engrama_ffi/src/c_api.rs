@@ -8,6 +8,8 @@ use std::os::raw::c_char;
 use std::slice;
 use std::thread;
 
+use rayon::prelude::*;
+
 use engrama_core::{ConfigMultifaceta, Invariante, MotorMultifaceta, PrecisionModal, SenalModulatoria};
 use engrama_cortex::parche::muestrear_parches;
 use engrama_cortex::{
@@ -188,20 +190,42 @@ pub unsafe extern "C" fn engrama_mf_inferir_lote(
     let confs = slice::from_raw_parts_mut(out_confianzas, n_muestras);
     let oods = slice::from_raw_parts_mut(out_ood, n_muestras);
 
-    let mut mods: Vec<(u8, &[f32])> = Vec::with_capacity(n_mods);
-    for i in 0..n_muestras {
-        let base = i * stride;
-        mods.clear();
-        let mut off = base;
-        for m in 0..n_mods {
-            let d = ds[m] as usize;
-            mods.push((ids[m], &flat[off..off + d]));
-            off += d;
+    // Inferencia paralela zero-copy con `rayon` cuando el lote es grande
+    if n_muestras >= 128 {
+        let resultados: Vec<(i64, f32, u8)> = (0..n_muestras)
+            .into_par_iter()
+            .map(|i| {
+                let mut mods: Vec<(u8, &[f32])> = Vec::with_capacity(n_mods);
+                let mut off = i * stride;
+                for m in 0..n_mods {
+                    let d = ds[m] as usize;
+                    mods.push((ids[m], &flat[off..off + d]));
+                    off += d;
+                }
+                let r = motor.inferir_inmutable(&mods);
+                (r.clase_id.map(|c| c as i64).unwrap_or(-1), r.confianza, r.es_ood as u8)
+            })
+            .collect();
+        for (i, (c, cf, o)) in resultados.into_iter().enumerate() {
+            clases[i] = c;
+            confs[i] = cf;
+            oods[i] = o;
         }
-        let r = motor.inferir_inmutable(&mods);
-        clases[i] = r.clase_id.map(|c| c as i64).unwrap_or(-1);
-        confs[i] = r.confianza;
-        oods[i] = r.es_ood as u8;
+    } else {
+        let mut mods: Vec<(u8, &[f32])> = Vec::with_capacity(n_mods);
+        for i in 0..n_muestras {
+            mods.clear();
+            let mut off = i * stride;
+            for m in 0..n_mods {
+                let d = ds[m] as usize;
+                mods.push((ids[m], &flat[off..off + d]));
+                off += d;
+            }
+            let r = motor.inferir_inmutable(&mods);
+            clases[i] = r.clase_id.map(|c| c as i64).unwrap_or(-1);
+            confs[i] = r.confianza;
+            oods[i] = r.es_ood as u8;
+        }
     }
     n_muestras
 }

@@ -5,6 +5,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use rayon::prelude::*;
+
 use crate::engrama_multifaceta::{
     idx_tri, EngramaMultifaceta, FacetaModal, MotorMultifaceta, PrecisionModal,
 };
@@ -244,67 +246,86 @@ impl MotorMultifaceta {
             vec![(0..engramas_antes).collect()]
         };
 
+        let lam = self.config.lambda_reg;
+        let engramas_ref = &self.engramas;
+
+        // Agrupamiento y fusión Welford paralela por celda IVF con `rayon`
+        let resultados_celdas: Vec<(Vec<(Vec<u64>, EngramaMultifaceta)>, Vec<EngramaMultifaceta>)> =
+            celdas_indices
+                .into_par_iter()
+                .map(|miembros| {
+                    let mut por_clase: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+                    for idx in miembros {
+                        por_clase
+                            .entry(engramas_ref[idx].clase_id)
+                            .or_default()
+                            .push(idx);
+                    }
+                    let mut esquemas_loc = Vec::new();
+                    let mut sin_fusionar_loc = Vec::new();
+
+                    for (_clase_id, indices_clase) in por_clase {
+                        let mut visitado = vec![false; indices_clase.len()];
+                        for i in 0..indices_clase.len() {
+                            if visitado[i] {
+                                continue;
+                            }
+                            visitado[i] = true;
+                            let seed_idx = indices_clase[i];
+                            let mut grupo_indices = vec![seed_idx];
+
+                            for j in (i + 1)..indices_clase.len() {
+                                if visitado[j] {
+                                    continue;
+                                }
+                                let cand_idx = indices_clase[j];
+                                let d_mut = distancia_mahalanobis_mutua(
+                                    &engramas_ref[seed_idx],
+                                    &engramas_ref[cand_idx],
+                                );
+                                if d_mut < umbral_similitud {
+                                    visitado[j] = true;
+                                    grupo_indices.push(cand_idx);
+                                }
+                            }
+
+                            if grupo_indices.len() >= min_s {
+                                let refs: Vec<&EngramaMultifaceta> =
+                                    grupo_indices.iter().map(|&idx| &engramas_ref[idx]).collect();
+                                let ids_viejos: Vec<u64> = refs.iter().map(|e| e.id).collect();
+                                let esquema = fusionar_grupo_engramas(&refs, 0, lam);
+                                esquemas_loc.push((ids_viejos, esquema));
+                            } else {
+                                for idx in grupo_indices {
+                                    sin_fusionar_loc.push(engramas_ref[idx].clone());
+                                }
+                            }
+                        }
+                    }
+                    (esquemas_loc, sin_fusionar_loc)
+                })
+                .collect();
+
         let mut nuevos_engramas: Vec<EngramaMultifaceta> = Vec::new();
         let mut remap_ids: HashMap<u64, u64> = HashMap::new();
         let mut grupos_fusionados = 0usize;
         let mut esquemas_creados = 0usize;
-        let lam = self.config.lambda_reg;
 
-        for miembros in celdas_indices {
-            // Agrupar por clase_id dentro de la celda IVF
-            let mut por_clase: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
-            for idx in miembros {
-                por_clase
-                    .entry(self.engramas[idx].clase_id)
-                    .or_default()
-                    .push(idx);
-            }
-
-            for (_clase_id, indices_clase) in por_clase {
-                let mut visitado = vec![false; indices_clase.len()];
-                for i in 0..indices_clase.len() {
-                    if visitado[i] {
-                        continue;
-                    }
-                    visitado[i] = true;
-                    let seed_idx = indices_clase[i];
-                    let mut grupo_indices = vec![seed_idx];
-
-                    for j in (i + 1)..indices_clase.len() {
-                        if visitado[j] {
-                            continue;
-                        }
-                        let cand_idx = indices_clase[j];
-                        let d_mut = distancia_mahalanobis_mutua(
-                            &self.engramas[seed_idx],
-                            &self.engramas[cand_idx],
-                        );
-                        if d_mut < umbral_similitud {
-                            visitado[j] = true;
-                            grupo_indices.push(cand_idx);
-                        }
-                    }
-
-                    if grupo_indices.len() >= min_s {
-                        let nuevo_id = self.siguiente_id;
-                        self.siguiente_id += 1;
-                        let refs: Vec<&EngramaMultifaceta> =
-                            grupo_indices.iter().map(|&idx| &self.engramas[idx]).collect();
-                        for &e in &refs {
-                            remap_ids.insert(e.id, nuevo_id);
-                        }
-                        let esquema = fusionar_grupo_engramas(&refs, nuevo_id, lam);
-                        nuevos_engramas.push(esquema);
-                        grupos_fusionados += 1;
-                        esquemas_creados += 1;
-                    } else {
-                        for idx in grupo_indices {
-                            let e = self.engramas[idx].clone();
-                            remap_ids.insert(e.id, e.id);
-                            nuevos_engramas.push(e);
-                        }
-                    }
+        for (esquemas_loc, sin_fusionar_loc) in resultados_celdas {
+            for (ids_viejos, mut esquema) in esquemas_loc {
+                let nuevo_id = self.siguiente_id;
+                self.siguiente_id += 1;
+                esquema.id = nuevo_id;
+                for old_id in ids_viejos {
+                    remap_ids.insert(old_id, nuevo_id);
                 }
+                nuevos_engramas.push(esquema);
+                grupos_fusionados += 1;
+                esquemas_creados += 1;
+            }
+            for e in sin_fusionar_loc {
+                remap_ids.insert(e.id, e.id);
+                nuevos_engramas.push(e);
             }
         }
 

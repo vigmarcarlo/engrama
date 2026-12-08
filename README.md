@@ -1,6 +1,6 @@
-# Arquitectura Engramática (`engrama_core v0.7.1` + `engrama_cortex v0.2.1`)
+# Arquitectura Engramática (`engrama_core v0.8.0` + `engrama_cortex v0.3.0`)
 
-Motor cognitivo-relacional determinista en **Rust `std` puro (`0` dependencias externas, `0` GPU / `0` VRAM, `0` *backpropagation* global)** con puente C-ABI *zero-copy* y SDK Python (`numpy` como única dependencia de runtime).
+Motor cognitivo-relacional determinista **100% Rust puro** (`faer` + `matrixmultiply` + `rayon`, sin enlaces C/Fortran del SO, **`0` GPU / `0` VRAM**, **`0` *backpropagation* global**) con puente C-ABI *zero-copy* y SDK Python (`numpy` como única dependencia de runtime).
 
 Diseñado para **aprendizaje continuo sin *replay***, **fusión multimodal robusta ante caída sensorial**, **detección OOD / *Zero-Day***, **modulación contextual en inferencia sin mutar la memoria base** y **trazabilidad causal completa (`.explicar()`)**.
 
@@ -13,9 +13,9 @@ Engrama/
 ├── Cargo.toml                  # Workspace Rust unificado (0 deps externas)
 ├── pyproject.toml / setup.py   # Empaquetado Python (C-ABI cdylib pura, solo numpy)
 ├── crates/
-│   ├── engrama_core/           # v0.7.1: MotorMultifaceta, Welford, .eng v3 + CRC32, 5 Hooks Modulatorios
-│   ├── engrama_cortex/         # v0.2.1: CapaV1, CapaV2Dispersa (k-WTA), Enrutamiento, CG-Ridge
-│   └── engrama_ffi/            # v0.7.1: Interfaz C-ABI zero-copy unificada (cdylib)
+│   ├── engrama_core/           # v0.8.0: MotorMultifaceta, faer Cholesky, Welford+rayon, .eng v3 + CRC32, 5 Hooks
+│   ├── engrama_cortex/         # v0.3.0: CapaV1 SGEMM, CapaV2Dispersa (k-WTA), Enrutamiento, CG-Ridge SGEMM
+│   └── engrama_ffi/            # v0.8.0: Interfaz C-ABI zero-copy unificada (cdylib + rayon)
 ├── python/engrama/             # SDK Python (core.py, cortex.py, llm_bridge.py)
 ├── examples/                   # Demostrador autocontenido (< 3 s en CPU)
 ├── benchmarks/                 # Benchmarks reproducibles (core/, cortex/, publicos/, salud/)
@@ -122,7 +122,7 @@ print(res.clase_id, res.confianza, res.refinado, res.delta_confianza)
 | **CA-3: Consolidación CIL (20 tareas, 100 clases)** | **`78.96%` compresión** (`+0.25 pts` Acc) | `4 ms` consolidación Welford | `python3 benchmarks/core/bench_consolidacion_cil.py` |
 | **CA-4: Caída Sensorial Modal (`zeros`)** | **`95.45%` / `98.22%`** retención | **`21.6 µs/muestra`** · `99.5%` ahorro Cholesky | `python3 benchmarks/core/bench_multimodal_drop.py` |
 | **Modulación `v0.7.1` (AI4I + Fashion + LLM OOD)** | **`100%`** rechazo MNIST OOD · **`+70 pts`** Recall priming | **`21.2 µs/hecho`** · `99.9%` ahorro Cholesky · `0 B` cambio ctx | `python3 benchmarks/core/bench_modulacion_v071.py` |
-| **CIFAR-10 RGB (`50k×1 / 10k`, `v0.2.1`)** | **`74.32%`** est. · **`75.31%`** Flip TTA | `ridge (CG) = 15.64 s` · `3.20 GB` RAM | `python3 benchmarks/cortex/bench_cifar10_v2.py` |
+| **CIFAR-10 RGB (`50k×1 / 10k`, `v0.3.0` SGEMM)** | **`74.54%`** est. · **`75.49%`** TTA (`6,144D`) / **`76.36%`** TTA (`8,192D`) | `99.6 s` (`3.24 GB`) / `147.8 s` (`4.57 GB`) | `python3 benchmarks/cortex/bench_cifar10_v2.py` |
 
 ---
 

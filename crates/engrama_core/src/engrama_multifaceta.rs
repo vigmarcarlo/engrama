@@ -9,6 +9,8 @@
 
 use std::collections::HashMap;
 
+use faer::{Mat, Side};
+
 use crate::invariantes::MotorInvariantes;
 use crate::tipos::{EngramaError, EstadoDecision, Facetas};
 
@@ -73,48 +75,49 @@ pub(crate) fn l2_sq_f32(a: &[f32], b: &[f32]) -> f32 {
     acc
 }
 
-/// Calcula el factor triangular inferior $L = C^{-1}$ donde $C C^T = \Sigma + \lambda I$.
+/// Calcula el factor triangular inferior $L = C^{-1}$ donde $C C^T = \Sigma + \lambda I$
+/// usando `faer` (`cholesky` + `solve_lower_triangular_in_place`, 100% Rust puro).
 /// De este modo, la distancia de Mahalanobis al cuadrado es exactamente $\|L (x - \mu)\|_2^2$.
 pub(crate) fn calcular_precision_cholesky(cov_tri: &[f32], dim: usize, lambda: f32) -> Vec<f32> {
     let n_tri = len_tri(dim);
     let lam = lambda.max(1e-6) as f64;
-    let mut c = vec![0.0f64; n_tri];
-
-    // 1. Factorización Cholesky: C * C^T = Sigma + lambda * I
+    let mut a = Mat::<f64>::zeros(dim, dim);
     for i in 0..dim {
         for j in 0..=i {
-            let mut sum = cov_tri[idx_tri(i, j)] as f64;
-            if i == j {
-                sum += lam;
-            }
-            for k in 0..j {
-                sum -= c[idx_tri(i, k)] * c[idx_tri(j, k)];
-            }
-            if i == j {
-                let diag = if sum > 1e-12 { sum } else { lam.max(1e-12) };
-                c[idx_tri(i, j)] = diag.sqrt();
-            } else {
-                let c_jj = c[idx_tri(j, j)];
-                c[idx_tri(i, j)] = if c_jj > 1e-12 { sum / c_jj } else { 0.0 };
-            }
+            let v = cov_tri[idx_tri(i, j)] as f64 + if i == j { lam } else { 0.0 };
+            a[(i, j)] = v;
+            a[(j, i)] = v;
         }
     }
 
-    // 2. Inversión triangular inferior: L = C^{-1}
-    let mut l_inv = vec![0.0f64; n_tri];
+    let c_mat = match a.as_ref().cholesky(Side::Lower) {
+        Ok(llt) => llt.compute_l(),
+        Err(_) => {
+            // Fallback diagonal seguro ante matriz mal condicionada
+            let mut fallback = vec![0.0f32; n_tri];
+            let inv_s = (1.0 / lam.sqrt()) as f32;
+            for i in 0..dim {
+                fallback[idx_tri(i, i)] = inv_s;
+            }
+            return fallback;
+        }
+    };
+
+    // Resolver C * L = I  =>  L = C^{-1} (triangular inferior)
+    let mut ident = Mat::<f64>::identity(dim, dim);
+    faer::linalg::triangular_solve::solve_lower_triangular_in_place(
+        c_mat.as_ref(),
+        ident.as_mut(),
+        faer::Parallelism::None,
+    );
+
+    let mut l_inv = vec![0.0f32; n_tri];
     for i in 0..dim {
-        let c_ii = c[idx_tri(i, i)];
-        l_inv[idx_tri(i, i)] = if c_ii > 1e-12 { 1.0 / c_ii } else { 1.0 };
-        for j in 0..i {
-            let mut sum = 0.0f64;
-            for k in j..i {
-                sum += c[idx_tri(i, k)] * l_inv[idx_tri(k, j)];
-            }
-            l_inv[idx_tri(i, j)] = if c_ii > 1e-12 { -sum / c_ii } else { 0.0 };
+        for j in 0..=i {
+            l_inv[idx_tri(i, j)] = ident[(i, j)] as f32;
         }
     }
-
-    l_inv.into_iter().map(|v| v as f32).collect()
+    l_inv
 }
 
 /// Estrategia de matriz de precisión adaptativa según dimensionalidad `D`:
