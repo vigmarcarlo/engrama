@@ -8,7 +8,7 @@ use std::os::raw::c_char;
 use std::slice;
 use std::thread;
 
-use engrama_core::{ConfigMultifaceta, MotorMultifaceta, PrecisionModal, SenalModulatoria};
+use engrama_core::{ConfigMultifaceta, Invariante, MotorMultifaceta, PrecisionModal, SenalModulatoria};
 use engrama_cortex::parche::muestrear_parches;
 use engrama_cortex::{
     BlanqueadorZca, CabezaResidual, CapaV1, CapaV2Dispersa, ConfigCabezaResidual,
@@ -385,6 +385,44 @@ pub unsafe extern "C" fn engrama_mf_memoria_precision_bytes(
     } else {
         (*ptr).memoria_precision_bytes()
     }
+}
+
+/// Conecta dos engramas en el grafo relacional (`vecinos_grafo`) con fuerza hebbiana.
+#[no_mangle]
+pub unsafe extern "C" fn engrama_mf_conectar_grafo(
+    ptr: *mut MotorMultifaceta,
+    origen_id: u64,
+    destino_id: u64,
+    tipo_relacion: u8,
+    fuerza: f32,
+) {
+    if !ptr.is_null() {
+        (*ptr).conectar_grafo(origen_id, destino_id, tipo_relacion, fuerza);
+    }
+}
+
+/// Registra una invariante ontológica física/clínica en cortocircuito (`x{feature_idx} <= max_val`).
+#[no_mangle]
+pub unsafe extern "C" fn engrama_mf_agregar_invariante_umbral(
+    ptr: *mut MotorMultifaceta,
+    nombre_cstr: *const c_char,
+    feature_idx: u32,
+    max_val: f64,
+) -> i32 {
+    if ptr.is_null() || nombre_cstr.is_null() || !max_val.is_finite() {
+        return -1;
+    }
+    let Ok(nombre) = CStr::from_ptr(nombre_cstr).to_str() else {
+        return -1;
+    };
+    let clave = format!("x{feature_idx}");
+    let desc = format!("{clave} <= {max_val}");
+    (*ptr).invariantes.agregar(Invariante::nueva(
+        nombre.to_string(),
+        desc,
+        move |f, _| f.obtener(&clave).map(|v| v <= max_val).unwrap_or(true),
+    ));
+    0
 }
 
 /// Hook 1 (`v0.7.1`): Inferencia modulada *zero-copy* con `SenalModulatoria`
@@ -770,7 +808,10 @@ pub unsafe extern "C" fn engrama_cortex_entrenar(
             let mut router = EnrutamientoGeometrico::nuevo(
                 num_clases.max(2),
                 c2,
-                ConfigEnrutamiento::default(),
+                ConfigEnrutamiento {
+                    sigma_max: 0.42,
+                    ..ConfigEnrutamiento::default()
+                },
             );
             for (k, mapa_v1) in mapas_v1_sub.iter().enumerate() {
                 let idx_orig = (k * paso_sub).min(y_all.len() - 1);
@@ -1034,7 +1075,9 @@ pub unsafe extern "C" fn engrama_cortex_inferir_bucle(
 
     let res1 = motor.inferir_modulado(&[(0, &desc1)], None, None);
     let conf1 = res1.confianza;
-    let necesita_ref = res1.es_ood || conf1 < umbral_refinamiento || anomalia_geo;
+    // Si umbral_refinamiento <= 0.0 se fuerza modo 1-Pasada estricto (baseline bottom-up)
+    let necesita_ref =
+        umbral_refinamiento > 0.0 && (res1.es_ood || conf1 < umbral_refinamiento || anomalia_geo);
 
     let (res_final, hubo_ref, delta) = if !necesita_ref {
         (res1, false, 0.0f32)

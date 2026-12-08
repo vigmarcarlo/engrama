@@ -144,6 +144,23 @@ def cargar_lib_ffi() -> ctypes.CDLL:
     lib.engrama_mf_memoria_precision_bytes.argtypes = [ctypes.c_void_p]
     lib.engrama_mf_memoria_precision_bytes.restype = ctypes.c_size_t
 
+    lib.engrama_mf_conectar_grafo.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint64,
+        ctypes.c_uint64,
+        ctypes.c_uint8,
+        ctypes.c_float,
+    ]
+    lib.engrama_mf_conectar_grafo.restype = None
+
+    lib.engrama_mf_agregar_invariante_umbral.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_uint32,
+        ctypes.c_double,
+    ]
+    lib.engrama_mf_agregar_invariante_umbral.restype = ctypes.c_int32
+
     lib.engrama_mf_inferir_modulado.argtypes = [
         ctypes.c_void_p,
         ctypes.c_size_t,
@@ -471,6 +488,22 @@ class MotorMultifaceta:
     @property
     def memoria_precision_bytes(self) -> int:
         return int(self._lib.engrama_mf_memoria_precision_bytes(self._ptr))
+
+    def conectar_grafo(
+        self, origen_id: int, destino_id: int, tipo_relacion: int = 1, fuerza: float = 1.0
+    ) -> None:
+        self._lib.engrama_mf_conectar_grafo(
+            self._ptr, int(origen_id), int(destino_id), int(tipo_relacion), float(fuerza)
+        )
+
+    def agregar_invariante_umbral(
+        self, nombre: str, feature_idx: int, max_val: float
+    ) -> None:
+        rc = self._lib.engrama_mf_agregar_invariante_umbral(
+            self._ptr, nombre.encode("utf-8"), int(feature_idx), float(max_val)
+        )
+        if rc != 0:
+            raise ValueError(f"No se pudo registrar invariante '{nombre}'")
 
     def inferir_modulado(
         self,

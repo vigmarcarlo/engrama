@@ -165,3 +165,4 @@ fn test_hook2_banco_compartido_ahorro_memoria_y_roundtrip_v3() {
     assert_eq!(res.clase_id, Some(3));
     assert!(!res.es_ood);
 }
+

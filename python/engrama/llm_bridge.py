@@ -91,6 +91,39 @@ class MemoriaContinuaLLM:
             meta = self._metadatos_por_clase[res.clase_id]
         return etiqueta, res.confianza, False, meta, traza
 
+    def verificar_y_recuperar_modulado(
+        self,
+        embedding: np.ndarray,
+        contexto_id: int = 0,
+        priming_etiquetas: Optional[Dict[str, float]] = None,
+        temperatura_rbf: float = 1.0,
+    ) -> Tuple[Optional[str], float, bool, Dict[str, Any], str]:
+        """Recuperación modulada por contexto (`SenalModulatoria`) sin duplicar hechos."""
+        vec = self._normalizar_embedding(embedding)
+        prim_ids: Optional[Dict[int, float]] = None
+        if priming_etiquetas:
+            prim_ids = {
+                self._etiqueta_a_id[k]: float(v)
+                for k, v in priming_etiquetas.items()
+                if k in self._etiqueta_a_id
+            }
+        res = self._motor.inferir_modulado(
+            [(self.MODALIDAD_EMBEDDING, vec)],
+            contexto_id=contexto_id,
+            temperatura_rbf=temperatura_rbf,
+            priming_clases=prim_ids,
+        )
+        traza = self._motor.explicar()
+        if res.es_ood or res.clase_id is None:
+            return None, res.confianza, True, {}, traza
+        etiqueta = self._id_a_etiqueta.get(res.clase_id)
+        meta = {}
+        if res.engrama_id is not None and res.engrama_id in self._metadatos_por_engrama:
+            meta = self._metadatos_por_engrama[res.engrama_id]
+        elif res.clase_id in self._metadatos_por_clase:
+            meta = self._metadatos_por_clase[res.clase_id]
+        return etiqueta, res.confianza, False, meta, traza
+
     def consolidar(self, umbral_similitud: float = 1.5, min_soporte: int = 2) -> ResumenConsolidacion:
         return self._motor.consolidar_memoria(umbral_similitud=umbral_similitud, min_soporte=min_soporte)
 

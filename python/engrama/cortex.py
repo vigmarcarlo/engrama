@@ -26,6 +26,10 @@ class ResultadoBucle:
     hubo_refinamiento: bool
     es_ood: bool
 
+    @property
+    def refinado(self) -> bool:
+        return self.hubo_refinamiento
+
 
 class EngramaCortexV2:
     """Jerarquía visual `V1 -> CapaV2Dispersa (k-WTA) -> Enrutamiento -> CabezaResidual`."""

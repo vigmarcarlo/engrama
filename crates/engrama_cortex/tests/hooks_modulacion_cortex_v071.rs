@@ -149,3 +149,4 @@ fn test_hook5_bucle_cortical_hipocampal_1_pasada_vs_2_pasadas() {
     assert!(res_amb.hubo_refinamiento);
     assert!(res_amb.explicar().contains("refinamiento=true"));
 }
+
