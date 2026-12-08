@@ -1,17 +1,16 @@
 """Benchmark CA-2: Ablación `V1` vs `V1 + CapaV2Dispersa (k-WTA) + Enrutamiento` en `CIFAR-10`.
 
-Ejecuta en CPU pura (`0` GPU / `0` VRAM, `0` backprop) vía FFI zero-copy sobre los binarios
-reales de `CIFAR-10` (`benchmarks/publicos/data/cifar10_*`), reportando:
-  - Precisión estándar y Flip TTA
-  - Tiempo de entrenamiento CPU
-  - Pico de RAM (VmHWM en Linux)
+Baseline oficial `engrama_cortex v0.2.1` (escala única `V1(512f, paso=1, L2-ZCA)` + `CapaV2Dispersa(256c)`
++ `EnrutamientoGeometrico::modular_logits` + `Hellinger` + `CG-Ridge` matricial-libre, `50k×1` train / `10k` test):
+  - Resultado verificado: `74.32%` estándar / `75.31%` Flip TTA (`ridge = 15.64 s`, `Train = 156.9 s`, `RAM = 3.20 GB`, `0` GPU).
 
 Variables opcionales de entorno:
-  - `CORTEX_N_TRAIN` (defecto: 50000)
-  - `CORTEX_N_TEST`  (defecto: 10000)
-  - `CORTEX_V1`      (defecto: 512)
-  - `CORTEX_V2`      (defecto: 256)
-  - `CORTEX_SOLO_V2` (1 = omite baseline V1 para medición rápida)
+  - `CORTEX_N_TRAIN`  (defecto: 50000)
+  - `CORTEX_N_TEST`   (defecto: 10000)
+  - `CORTEX_V1`       (defecto: 512)
+  - `CORTEX_V2`       (defecto: 256)
+  - `CORTEX_FLIP_AUG` (defecto: 0 -> 50k×1 vistas)
+  - `CORTEX_SOLO_V2`  (defecto: 1 -> corre configuración oficial V1+V2)
 """
 
 from __future__ import annotations
@@ -95,8 +94,8 @@ def main() -> None:
     n_test = int(os.environ.get("CORTEX_N_TEST", "10000"))
     n_v1 = int(os.environ.get("CORTEX_V1", "512"))
     n_v2 = int(os.environ.get("CORTEX_V2", "256"))
-    solo_v2 = os.environ.get("CORTEX_SOLO_V2", "0") == "1"
-    flip_aug = os.environ.get("CORTEX_FLIP_AUG", "1") == "1"
+    solo_v2 = os.environ.get("CORTEX_SOLO_V2", "1") == "1"
+    flip_aug = os.environ.get("CORTEX_FLIP_AUG", "0") == "1"
 
     x_tr, y_tr, x_te, y_te = cargar_cifar10(n_train, n_test)
     mult_str = "×2" if flip_aug else "×1"

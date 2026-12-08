@@ -1,6 +1,6 @@
 [package]
 name = "engrama_cortex"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Engrama Cortex v0.2.0: motor visual multicapa con CapaV2 dispersa (k-WTA + K-Means esférico), pooling híbrido Max+L2, enrutamiento geométrico y CabezaResidual sin backprop."
 

@@ -225,7 +225,7 @@ impl CabezaResidual {
             }
         }
 
-        let max_iter = 32usize;
+        let max_iter = 64usize;
         let lam = self.config.lambda_ridge;
         let mut p_tilde = vec![0.0f32; k_cls * dim];
         let mut s_shift = vec![0.0f32; k_cls];
@@ -253,8 +253,8 @@ impl CabezaResidual {
             let pt_ref = &p_tilde[..n_act * dim];
             let sh_ref = &s_shift[..n_act];
 
-            // Una sola pasada streaming paralela sobre x_f32 para v = X_std p y g = X^T v
-            let partes_ap: Vec<(Vec<f32>, Vec<f64>)> = thread::scope(|s| {
+            // Una sola pasada streaming paralela sobre x_f32 para v = X_std p y g = X^T v (acumulado en f64)
+            let partes_ap: Vec<(Vec<f64>, Vec<f64>)> = thread::scope(|s| {
                 let mut handles = Vec::with_capacity(hilos);
                 for h in 0..hilos {
                     let ini = h * tam_bloque;
@@ -263,7 +263,7 @@ impl CabezaResidual {
                         continue;
                     }
                     handles.push(s.spawn(move || {
-                        let mut g_loc = vec![0.0f32; n_act * dim];
+                        let mut g_loc = vec![0.0f64; n_act * dim];
                         let mut sv_loc = vec![0.0f64; n_act];
                         for i in ini..fin {
                             let x = &x_f32[i * dim..(i + 1) * dim];
@@ -294,11 +294,11 @@ impl CabezaResidual {
                                 for (&xx, &pp) in cx.remainder().iter().zip(cp.remainder().iter()) {
                                     d += xx * pp;
                                 }
-                                let v = d - sh_ref[ai];
-                                sv_loc[ai] += v as f64;
+                                let v64 = (d as f64) - (sh_ref[ai] as f64);
+                                sv_loc[ai] += v64;
                                 let dst = &mut g_loc[ai * dim..(ai + 1) * dim];
                                 for j in 0..dim {
-                                    dst[j] += v * x[j];
+                                    dst[j] += v64 * (x[j] as f64);
                                 }
                             }
                         }
@@ -312,7 +312,7 @@ impl CabezaResidual {
             let mut sv_tot = vec![0.0f64; n_act];
             for (g_l, sv_l) in partes_ap {
                 for i in 0..g_tot.len() {
-                    g_tot[i] += g_l[i] as f64;
+                    g_tot[i] += g_l[i];
                 }
                 for ai in 0..n_act {
                     sv_tot[ai] += sv_l[ai];
