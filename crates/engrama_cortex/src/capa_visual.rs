@@ -168,6 +168,10 @@ pub struct CapaV1 {
     /// Pesos de modulación *top-down* por prototipo (1.0 por defecto).
     pub utilidades: Vec<f32>,
     pub zca: Option<BlanqueadorZca>,
+    /// Matriz fusionada offline $W_{\text{eff}} = W_{\text{proto}} \cdot M_{\text{ZCA}}$ (normalizada por fila)
+    /// para ejecutar una única proyección lineal AVX2 en `transformar`.
+    prototipos_eff: Option<Vec<f32>>,
+    sesgos_eff: Vec<f32>,
 }
 
 impl CapaV1 {
@@ -181,7 +185,54 @@ impl CapaV1 {
             frecuencias: Vec::with_capacity(config.max_prototipos),
             utilidades: Vec::with_capacity(config.max_prototipos),
             zca: None,
+            prototipos_eff: None,
+            sesgos_eff: Vec::new(),
         }
+    }
+
+    /// Precalcula offline la fusión exacta $W_{\text{eff}} = W_{\text{proto}} \cdot M_{\text{ZCA}}$
+    /// y los sesgos $b_{\text{eff}} = -W_{\text{eff}} \mu_{\text{ZCA}}$, eliminando el costo
+    /// de multiplicar por `M_ZCA` en cada parche durante `transformar`.
+    pub fn fusionar_zca(&mut self) {
+        let Some(ref zca) = self.zca else {
+            self.prototipos_eff = None;
+            self.sesgos_eff.clear();
+            return;
+        };
+        let m = self.num_prototipos();
+        let d = self.dim_parche;
+        if m == 0 || zca.dim != d {
+            return;
+        }
+        let mut w_eff = vec![0.0f32; m * d];
+        let mut b_eff = vec![0.0f32; m];
+        for i in 0..m {
+            let p_row = &self.prototipos[i * d..(i + 1) * d];
+            let dst = &mut w_eff[i * d..(i + 1) * d];
+            // dst[j] = sum_k p_row[k] * zca.matriz_w[k * d + j]
+            for k in 0..d {
+                let pk = p_row[k];
+                let z_row = &zca.matriz_w[k * d..(k + 1) * d];
+                for j in 0..d {
+                    dst[j] += pk * z_row[j];
+                }
+            }
+            // Normalizar cada fila de W_eff para mantener escala coseno estable con `tau`
+            let norm_sq: f32 = dst.iter().map(|v| v * v).sum();
+            let inv = if norm_sq > 1e-12 {
+                1.0 / norm_sq.sqrt()
+            } else {
+                1.0
+            };
+            let mut bias = 0.0f32;
+            for j in 0..d {
+                dst[j] *= inv;
+                bias -= dst[j] * zca.media[j];
+            }
+            b_eff[i] = bias;
+        }
+        self.prototipos_eff = Some(w_eff);
+        self.sesgos_eff = b_eff;
     }
 
     #[inline]
@@ -420,6 +471,7 @@ impl CapaV1 {
         let max_p = out_h * out_w;
         let mut parches_activos: Vec<f32> = Vec::with_capacity(max_p * d);
         let mut pos_activas: Vec<usize> = Vec::with_capacity(max_p);
+        let usar_fusion = self.prototipos_eff.is_some();
 
         for fy in 0..out_h {
             let y0 = fy * paso;
@@ -429,10 +481,12 @@ impl CapaV1 {
                     stats.podados += 1;
                     continue;
                 }
-                if let Some(ref zca) = self.zca {
-                    if !zca.aplicar_en_sitio(&mut buf, &mut tmp_zca) {
-                        stats.podados += 1;
-                        continue;
+                if !usar_fusion {
+                    if let Some(ref zca) = self.zca {
+                        if !zca.aplicar_en_sitio(&mut buf, &mut tmp_zca) {
+                            stats.podados += 1;
+                            continue;
+                        }
                     }
                 }
                 stats.activos += 1;
@@ -441,7 +495,17 @@ impl CapaV1 {
             }
         }
 
-        // Proyección en bloques de 4 parches (4x menos tráfico de caché sobre `self.prototipos`)
+        // Proyección única en bloques de 4 parches (usando W_eff = W_proto * M_ZCA si está fusionada)
+        let w_mat: &[f32] = self
+            .prototipos_eff
+            .as_deref()
+            .unwrap_or(&self.prototipos);
+        let sesgos: Option<&[f32]> = if usar_fusion {
+            Some(&self.sesgos_eff)
+        } else {
+            None
+        };
+
         let n_act = pos_activas.len();
         let mut p_idx = 0usize;
         while p_idx + 4 <= n_act {
@@ -455,12 +519,13 @@ impl CapaV1 {
             let b3 = pos_activas[p_idx + 3];
 
             for m in 0..n_proto {
-                let w = &self.prototipos[m * d..(m + 1) * d];
+                let w = &w_mat[m * d..(m + 1) * d];
                 let u = self.utilidades[m];
-                let c0 = dot(p0, w);
-                let c1 = dot(p1, w);
-                let c2 = dot(p2, w);
-                let c3 = dot(p3, w);
+                let bm = sesgos.map_or(0.0, |sb| sb[m]);
+                let c0 = dot(p0, w) + bm;
+                let c1 = dot(p1, w) + bm;
+                let c2 = dot(p2, w) + bm;
+                let c3 = dot(p3, w) + bm;
                 match self.config.modo {
                     ModoActivacion::SoftThreshold { tau } => {
                         datos[b0 + m] = (c0 - tau).max(0.0) * u;
@@ -494,7 +559,8 @@ impl CapaV1 {
             match self.config.modo {
                 ModoActivacion::SoftThreshold { tau } => {
                     for m in 0..n_proto {
-                        let act = (dot(p0, self.prototipo(m)) - tau).max(0.0);
+                        let bm = sesgos.map_or(0.0, |sb| sb[m]);
+                        let act = (dot(p0, &w_mat[m * d..(m + 1) * d]) + bm - tau).max(0.0);
                         if act > 0.0 {
                             datos[base_out + m] = act * self.utilidades[m];
                         }
@@ -502,7 +568,8 @@ impl CapaV1 {
                 }
                 ModoActivacion::SoftThresholdAbs { tau } => {
                     for m in 0..n_proto {
-                        let act = (dot(p0, self.prototipo(m)).abs() - tau).max(0.0);
+                        let bm = sesgos.map_or(0.0, |sb| sb[m]);
+                        let act = ((dot(p0, &w_mat[m * d..(m + 1) * d]) + bm).abs() - tau).max(0.0);
                         if act > 0.0 {
                             datos[base_out + m] = act * self.utilidades[m];
                         }
@@ -510,7 +577,8 @@ impl CapaV1 {
                 }
                 ModoActivacion::PolaridadDual { tau } => {
                     for m in 0..n_proto {
-                        let v = dot(p0, self.prototipo(m));
+                        let bm = sesgos.map_or(0.0, |sb| sb[m]);
+                        let v = dot(p0, &w_mat[m * d..(m + 1) * d]) + bm;
                         let u = self.utilidades[m];
                         let pos = (v - tau).max(0.0);
                         if pos > 0.0 {

@@ -323,7 +323,9 @@ pub struct CortexV2Handle {
     lambda_ridge: f64,
     usar_enrutamiento: bool,
     cfg_parche: ConfigParche,
+    cfg_parche_fino: ConfigParche,
     v1: Option<CapaV1>,
+    v1_fino: Option<CapaV1>,
     v2: Option<CapaV2Dispersa>,
     spm_v1: PiramideEspacial,
     spm_v2: PiramideEspacial,
@@ -340,6 +342,7 @@ impl CortexV2Handle {
         calcular_consenso: bool,
     ) -> (Vec<f32>, Vec<Vec<f32>>) {
         let v1 = self.v1.as_ref().expect("V1 no entrenada");
+        let v1_fino_opt = self.v1_fino.as_ref();
         let v2_opt = self.v2.as_ref();
         let router_opt = if calcular_consenso {
             self.router.as_ref()
@@ -347,6 +350,7 @@ impl CortexV2Handle {
             None
         };
         let cfg_p = &self.cfg_parche;
+        let cfg_p_fino = &self.cfg_parche_fino;
         let spm_v1 = &self.spm_v1;
         let spm_v2 = &self.spm_v2;
         let dim = self.dim_feat;
@@ -384,7 +388,11 @@ impl CortexV2Handle {
                             }
                             let mut desc =
                                 spm_v1.fusionar_multicapa_f32(&mapa_v1, spm_v2, &mapa_v2_pool, 1.0);
-                            // Transformación de Hellinger (sqrt) sobre histogramas SPM positivos (+1.5-2.5% gratis)
+                            if let Some(v1_f) = v1_fino_opt {
+                                let (mapa_fino, _) = v1_f.transformar(img, cfg_p_fino);
+                                let d_fino = spm_v1.codificar_f32(&mapa_fino);
+                                desc.extend_from_slice(&d_fino);
+                            }
                             for v in &mut desc {
                                 *v = v.max(0.0).sqrt();
                             }
@@ -438,6 +446,12 @@ pub extern "C" fn engrama_cortex_crear(
         tau_fondo: 0.01,
         epsilon_lcn: 1e-4,
     };
+    let cfg_parche_fino = ConfigParche {
+        tamano_k: 4,
+        paso: 1,
+        tau_fondo: 0.01,
+        epsilon_lcn: 1e-4,
+    };
     let spm_v1 = PiramideEspacial {
         niveles: vec![2],
         modo: ModoSpm::Promedio,
@@ -464,7 +478,9 @@ pub extern "C" fn engrama_cortex_crear(
         },
         usar_enrutamiento: usar_enrutamiento != 0,
         cfg_parche,
+        cfg_parche_fino,
         v1: None,
+        v1_fino: None,
         v2: None,
         spm_v1,
         spm_v2,
@@ -548,9 +564,31 @@ pub unsafe extern "C" fn engrama_cortex_entrenar(
     drop(muestra_v1);
     let c1 = v1.canales_salida();
 
-    // 2. Opcional: Pool Híbrido 2x2 -> CapaV2Dispersa (k-WTA + K-Means Esférico) + EnrutamientoGeometrico
+    // 2. Opcional: Escala fina V1 (4×4) + Pool Híbrido 2x2 -> CapaV2Dispersa + EnrutamientoGeometrico
     let mut dim_feat = ctx.spm_v1.dimension_salida(c1);
     if ctx.usar_v2 {
+        // Rama V1 fina (4×4, detalle local) con fusión exacta Prototipos × ZCA
+        let n_filtros_fino = (ctx.n_filtros_v1 / 2).max(16);
+        let mut muestra_fino =
+            muestrear_parches(&imgs_all, None, &ctx.cfg_parche_fino, n_parches, 77);
+        let zca_fino = BlanqueadorZca::ajustar(&muestra_fino, 0.008);
+        zca_fino.transformar_muestra(&mut muestra_fino);
+        let mut v1_fino = CapaV1::nueva(ConfigV1 {
+            max_prototipos: n_filtros_fino,
+            tamano_k: ctx.cfg_parche_fino.tamano_k,
+            canales: ctx.canales,
+            epsilon_vis: 0.36,
+            eta: 1.0,
+            lambda_homeostasis: 0.6,
+            alpha_frecuencia: 0.001,
+            modo: ModoActivacion::PolaridadDual { tau: 0.25 },
+        });
+        v1_fino.zca = Some(zca_fino);
+        v1_fino.entrenar_kmeans_esferico_paralelo(&muestra_fino, 6, 77, h_eff);
+        drop(muestra_fino);
+        dim_feat += ctx.spm_v1.dimension_salida(v1_fino.canales_salida());
+        ctx.v1_fino = Some(v1_fino);
+
         let pool_v1 = PoolEspacial {
             ventana: 2,
             paso: 2,
