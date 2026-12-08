@@ -1,0 +1,194 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{geometry}
+\usepackage{hyperref}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{array}
+
+\geometry{margin=2.4cm}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=blue!60!black
+}
+
+\title{\textbf{Engrama Core: Una Arquitectura de Memoria Relacional Modulada para Aprendizaje Continuo sin \textit{Replay}, Robustez Multimodal y Detecci\'on OOD Determinista}}
+
+\author{
+  Vigmar Jos\'e Carlo Morales\\
+  \small Investigador Independiente --- Proyecto Engrama\\
+  \small \texttt{vigmarcarlo@gmail.com}
+}
+
+\date{Diciembre 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Las redes neuronales profundas entrenadas mediante retropropagaci\'on global dominan la percepci\'on sensorial cruda, pero presentan limitaciones estructurales en escenarios de aprendizaje continuo (\textit{Class-Incremental Learning}), entornos \textit{edge} con recursos acotados, seguridad determinista y detecci\'on de muestras fuera de distribuci\'on (\textit{Out-of-Distribution}, OOD). Presentamos \textbf{\texttt{Engrama Core}}, una arquitectura de memoria relacional modulada implementada en Rust puro (\texttt{faer} + \texttt{rayon}, sin enlaces C/Fortran del sistema operativo, $0$\,GPU) con interfaz C-ABI \textit{zero-copy} para Python/NumPy. En lugar de pesos escalares compartidos, la arquitectura acopla cinco mecanismos: (1) representaci\'on multifaceta desacoplada (\texttt{EngramaMultifaceta}) con atenci\'on din\'amica $O(M)$ robusta ante ca\'ida completa de sensores; (2) bancos compartidos de precisi\'on (\texttt{PrecisionModal::Compartida}) y proyecci\'on Mahalanobis regularizada ($\Sigma + \lambda I$) ante colinealidad; (3) consolidaci\'on nocturna por momentos paralelos de Welford sin datos crudos e indexaci\'on online \texttt{IndiceIVF} con poda exacta por desigualdad triangular; (4) capa modulatoria contextual (\texttt{SenalModulatoria}), propagaci\'on asociativa de 1 salto en grafo e invariantes ontol\'ogicas en cortocircuito; y (5) trazabilidad causal completa (\texttt{.explicar()}) con persistencia binaria verificada por \texttt{CRC32}.
+
+Evaluado exclusivamente en CPU, \texttt{Engrama Core} alcanza \textbf{96.06\%} en \textbf{Split-MNIST} ($0$ \textit{replay}, 2.68\% olvido), \textbf{84.40\%} en \textbf{Split-Fashion-MNIST} sobre \textit{embeddings} congelados 64D (superando por $+12.4$ puntos a NCM y por $+29.9$ puntos a MLP + 2{,}000 \textit{replay}) con \textbf{100.00\%} de rechazo OOD sobre MNIST real, \textbf{79.26\% F1} y \textbf{100.0\%} de detecci\'on \textit{Zero-Day} en \textbf{AI4I 2020} (9.89\,$\mu$s/lectura), y \textbf{99.19\%} selectiva en \textbf{ECG5000} (43.39\,$\mu$s/latido). En consolidaci\'on incremental de 20 tareas (100 clases, $0$ \textit{replay}) comprime el \textbf{78.96\%} de prototipos en 4\,ms sin p\'erdida de precisi\'on ($+0.25$ pts); ante ca\'ida total de una modalidad retiene \textbf{95.45\%--98.22\%} a 21.6\,$\mu$s/muestra ahorrando \textbf{99.5\%--99.9\%} de memoria Cholesky; y como memoria continua para LLMs (\texttt{MemoriaContinuaLLM}) inserta hechos en \textbf{21.1\,$\mu$s/hecho} con \textbf{100.00\%} de rechazo OOD y cambio de contexto con \textbf{0\,B} adicionales.
+
+\medskip
+\noindent\textbf{Palabras clave:} Aprendizaje continuo sin \textit{replay}, memoria asociativa modulada, detecci\'on OOD / \textit{Zero-Day}, consolidaci\'on de Welford, m\'etrica de Mahalanobis, inferencia \textit{edge} en Rust.
+\end{abstract}
+
+\section{Introducci\'on}
+El aprendizaje profundo basado en neuronas escalares ($y = \sigma(\sum_i w_i x_i + b)$) y retropropagaci\'on global presenta cuatro limitaciones recurrentes en sistemas cr\'iticos, \textit{edge} y de aprendizaje continuo: olvido catastr\'ofico bajo aprendizaje incremental de clases sin \textit{replay}~\cite{vandeven2019}, sobreconfianza ante entradas OOD y fallos \textit{Zero-Day}, imposibilidad de garantizar restricciones f\'isicas o cl\'inicas en cortocircuito sin miles de ejemplos negativos, y alto costo computacional de actualizaci\'on en caliente.
+
+En neurobiolog\'ia de sistemas~\cite{semon1904,josselyn2020}, la memoria asociativa r\'apida opera de forma desacoplada de la codificaci\'on perceptual lenta, separando la identidad estructural de los trazos de las se\~nales neuromodulatorias que ajustan ganancia, contexto y recuperaci\'on. Sobre este principio, \textbf{\texttt{Engrama Core}} formaliza una unidad relacional autorreferencial dise\~nada como capa de memoria epis\'odica, consolidaci\'on sem\'antica, fusi\'on multimodal y verificaci\'on determinista sobre datos estructurados o \textit{embeddings} congelados.
+
+\section{Trabajo Relacionado}
+La arquitectura converge e integra avances de cinco familias: \textit{Sparse Distributed Memory}~\cite{kanerva1988} (extendida a m\'etrica continua de Mahalanobis, homeostasis y bancos compartidos), redes \textit{ART/RCE}~\cite{carpenter1987,reilly1982} (incorporando firma relacional direccional 4D, resonancia RBF \texttt{top\_k}, indexaci\'on IVF exacta y consolidaci\'on por momentos de segundo orden), \textit{Hyperdimensional Computing}~\cite{kanerva2009} (manteniendo trazabilidad directa por faceta), \textit{Capsule Networks}~\cite{sabour2017} (sustituyendo el enrutamiento con gradiente por modulaci\'on contextual dispersa) y m\'etodos de aprendizaje continuo como EWC~\cite{kirkpatrick2017}, SI~\cite{zenke2017}, LwF~\cite{li2017} y \textit{Nearest Class Mean} (NCM).
+
+\section{Arquitectura y Formalizaci\'on Matem\'atica}
+
+\subsection{Unidad Engram\'atica Multifaceta y Precisi\'on Adaptativa}
+Cada unidad almacena $M$ facetas modales desacopladas $\{(m, \mu_m, \Omega_m, w_m, n_m)\}_{m=1}^M$ junto con aristas hebbianas salientes $\mathcal{E}_i \subset \mathbb{N} \times \mathbb{N} \times [0,1]$ y un estado de consolidaci\'on. Para evitar la explosi\'on $O(D^2)$ en \textit{embeddings} de alta dimensi\'on, la precisi\'on $\Omega_m = (\Sigma_m + \lambda I)^{-1}$ adopta una representaci\'on adaptativa:
+\begin{itemize}
+  \item \textbf{Cholesky completa ($D \le 128$):} factorizaci\'on $C C^T = \Sigma_m + \lambda I$ v\'ia \texttt{faer} y resoluci\'on triangular $L = C^{-1}$ empaquetada, evaluando $d_M^2(x_m) = \|L(x_m - \mu_m)\|_2^2$.
+  \item \textbf{Diagonal ($D > 128$):} precisi\'on elemento a elemento $\Omega_{m,ii} = (\sigma_{m,i}^2 + \lambda)^{-1}$ en tiempo $O(D)$.
+  \item \textbf{Banco compartido (\texttt{PrecisionModal::Compartida}):} m\'ultiples engramas referencian un \'unico banco $\Omega_{b}$ con escala local $\kappa_i > 0$, reduciendo la huella de memoria de $O(K D^2)$ a $O(B D^2)$ con $B \ll K$.
+\end{itemize}
+En facetas tabulares colineales, \texttt{ProyectorMahalanobis} precompone $W = \operatorname{diag}(\sqrt{\omega_{\text{parcial}}})\,L^{-1}\operatorname{diag}(1/\sigma)$ de modo que la distancia ponderada equivale a la Euclidiana est\'andar en $z = W(x - \mu)$, preservando la desigualdad triangular exacta para el \'indice espacial \texttt{IndiceIVF}. En regresi\'on continua, el modo residual combina una tendencia lineal regularizada $\hat{y}_{\text{base}}(x)$ con una compuerta OOD suave $\gamma_{\text{ood}}(x) = \exp(-d_{\min}^2 / (2\epsilon_{\text{ef}}^2))$.
+
+\subsection{Atenci\'on Din\'amica Multimodal y Capa Modulatoria}
+Ante una entrada multimodal $\{x_m\}$, toda modalidad ausente, no finita o con $\|x_m\|_2 < \epsilon_{\text{sensor}}$ recibe confianza nula ($\text{conf}_m = 0$). Para las modalidades activas, dada una se\~nal modulatoria contextual $\mathcal{S} = (c_{\text{id}}, \{g_m\}, \{g_{m,j}\}, \tau_{\text{rbf}}, \{\pi_y\})$ que no muta los centroides base:
+\begin{equation}
+\text{conf}_m = \exp\!\left(-\frac{\tilde{d}_m^2(x_m; g_{m,\cdot})}{2\,\tau_{\text{rbf}}}\right), \qquad
+\alpha_m = \frac{\text{conf}_m \cdot (w_m g_m)}{\sum_k \text{conf}_k \cdot (w_k g_k)},
+\end{equation}
+donde $\tilde{d}_m^2 = \frac{1}{D_m} d_M^2$. El puntaje base $s_0(e) = \sum_m \alpha_m \text{conf}_m$ se modula mediante 1 salto asociativo sobre \texttt{vecinos\_grafo} desde los engramas m\'as activados y el \textit{priming} de clase $\pi_{y(e)}$. Antes de puntuar, las invariantes ontol\'ogicas $\mathcal{I} = \{\phi_1,\dots,\phi_r\}$ se eval\'uan en cortocircuito; cualquier violaci\'on emite \texttt{VetoOntologico} y registra la regla exacta en \texttt{TrazaMultifaceta} (\texttt{.explicar()}).
+
+\subsection{Consolidaci\'on Nocturna de Welford e Integridad Binaria}
+Dentro de cada celda de \texttt{IndiceIVF}, los engramas epis\'odicos intra-clase con distancia de Mahalanobis mutua simetrizada $\frac{1}{2}(\tilde{d}_A(\mu_B) + \tilde{d}_B(\mu_A)) < \theta_{\text{sim}}$ se fusionan en un esquema sem\'antico consolidado mediante momentos paralelos de Welford sin requerir datos crudos:
+\begin{equation}
+\mu_{AB} = \frac{n_A \mu_A + n_B \mu_B}{n_A + n_B}, \qquad
+\Sigma_{AB} = \frac{n_A \Sigma_A + n_B \Sigma_B}{n_A + n_B} + \frac{n_A n_B}{(n_A + n_B)^2}(\mu_A - \mu_B)(\mu_A - \mu_B)^T.
+\end{equation}
+La persistencia binaria (\texttt{.eng} v3) utiliza una cabecera fija de 32 bytes con \textit{flags} estructurales y verificaci\'on \texttt{CRC32} IEEE 802.3 sobre todo el \textit{payload}, rechazando alteraciones de 1 bit.
+
+\section{Evaluaci\'on Experimental}
+Todos los experimentos se ejecutaron estrictamente en CPU (\texttt{AMD Ryzen 5 5600G}, 12 hilos, Linux x86\_64, $0$\,GPU) sobre la implementaci\'on Rust (\texttt{--release}, LTO) y su puente C-ABI \textit{zero-copy}.
+
+\subsection{Aprendizaje Continuo sin \textit{Replay} y Detecci\'on OOD}
+
+\begin{table}[htbp]
+\centering
+\caption{Split-MNIST (Class-Incremental, 5 tareas, 60k/10k, 196D) en CPU.}
+\label{tab:split_mnist}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+Modelo & \textit{Replay} & Acc ($A_5$) & Olvido ($F_5$) & Infer 10k & Memoria \\
+\midrule
+MLP (128,) sin \textit{replay} & 0 & 19.44\% & 99.43\% & 9.77\,ms & --- \\
+EWC / SI / LwF~\cite{vandeven2019} & 0 & 19.99--23.85\% & $\sim$95--99\% & --- & --- \\
+MLP (128,) + Replay (500) & 500 & 61.47\% & 48.13\% & 9.61\,ms & 500 imgs \\
+MLP (128,) + Replay (2{,}000) & 2{,}000 & 83.39\% & 19.59\% & 11.11\,ms & 2{,}000 imgs \\
+\textbf{Engrama Core Compacto (IVF $p=8$)} & \textbf{0} & \textbf{94.31\%} & \textbf{4.30\%} & \textbf{188.4\,ms} & 2{,}201 tr \\
+\textbf{Engrama Core Fino (IVF $p=8$)} & \textbf{0} & \textbf{95.88\%} & \textbf{2.68\%} & \textbf{445.8\,ms} & 7{,}386 tr \\
+\textbf{Engrama Core Fino (exacto)} & \textbf{0} & \textbf{96.06\%} & \textbf{2.68\%} & 1{,}181.0\,ms & 7{,}386 tr \\
+MLP (128,) Est\'atico (cota superior) & Todo & 97.98\% & N/A & 97.64\,ms & --- \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Split-Fashion-MNIST sobre \textit{embeddings} congelados 64D (Conv-AE no supervisado) y rechazo OOD cross-dataset sobre 10{,}000 d\'igitos MNIST.}
+\label{tab:frozen_emb}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+Modelo sobre \textit{Embeddings} 64D & \textit{Replay} & Acc ($A_5$) & Olvido ($F_5$) & Train & Infer 10k & Rechazo MNIST OOD \\
+\midrule
+Linear Probe (SGD) & 0 & 19.94\% & 98.80\% & 0.34\,s & 1.43\,ms & --- \\
+MLP (128,) sin \textit{replay} & 0 & 21.33\% & 96.75\% & 0.66\,s & 10.81\,ms & --- \\
+MLP (128,) + Replay (2{,}000) & 2{,}000 & 54.47\% & 55.18\% & 0.67\,s & 7.98\,ms & --- \\
+Nearest Class Mean (NCM) & 0 & 72.03\% & 14.51\% & 0.02\,s & 1.32\,ms & 90.58\% (AUROC 0.979) \\
+\textbf{Engrama Core Compacto (IVF)} & \textbf{0} & \textbf{82.56\%} & \textbf{14.86\%} & \textbf{1.92\,s} & \textbf{82.37\,ms} & --- \\
+\textbf{Engrama Core Fino (IVF)} & \textbf{0} & \textbf{84.40\%} & \textbf{12.19\%} & \textbf{2.63\,s} & \textbf{105.19\,ms} & \textbf{100.00\%} (AUROC 0.978) \\
+MLP (128,) Est\'atico (cota superior) & Todo & 88.18\% & N/A & 4.94\,s & 14.19\,ms & 14.00\% (AUROC 0.665) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Dominios Industriales y Cl\'inicos con Invariantes Deterministas}
+
+\begin{table}[htbp]
+\centering
+\caption{AI4I 2020 Predictive Maintenance~\cite{matzka2020} (7k train / 3k test) y detecci\'on \textit{Zero-Day} PWF.}
+\label{tab:ai4i}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+Modelo & Acc & Recall & \textbf{F1 Fallo} & Train & Latencia & \textit{Zero-Day} PWF \\
+\midrule
+MLPClassifier (64, 32) & 97.60\% & 50.98\% & 59.09\% & 2{,}698\,ms & 2.62\,$\mu$s & 10.7\% (3/28) \\
+RandomForest (100) & 98.50\% & 64.71\% & 74.58\% & 596\,ms & 4.55\,$\mu$s & 10.7\% (3/28) \\
+HistGradientBoosting & 98.50\% & 66.67\% & 75.14\% & 277\,ms & 1.88\,$\mu$s & 7.1\% (2/28) \\
+\textbf{Engrama Core (Mahalanobis + Inv.\ F\'is.)} & \textbf{98.50\%} & \textbf{84.31\%} & \textbf{79.26\%} & \textbf{27.3\,ms} & \textbf{9.89\,$\mu$s} & \textbf{82.1--100.0\%} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+En \textbf{ECG5000} (140D, Coseno, 1 hilo, IVF exacto), \texttt{Engrama Core} obtiene \textbf{99.19\%} de precisi\'on selectiva (99.04\% F1-macro) en 486 trazos a \textbf{43.39\,$\mu$s/latido}, duplicando el recall \textit{Zero-Day} de \texttt{IsolationForest} (73.40\% vs.\ 36.38\%) con $6\times$ menos falsas alarmas (0.91\% vs.\ 5.25\%). En \textbf{UCI Heart Disease} (5 semillas) alcanza \textbf{82.7\% $\pm$ 2.5\%} Acc y \textbf{81.0\% $\pm$ 2.7\%} F1 entrenando en 0.47\,ms ($164\times$--$332\times$ m\'as r\'apido que HistGB/RF/MLP) con vetos cl\'inicos \texttt{qSOFA} al 100\%. En regresi\'on colineal no lineal (\texttt{RepeatedKFold 5$\times$2}), el modo residual logra \textbf{$R^2 = 0.9126$} frente a 0.7141 (Ridge) y 0.9070 (HistGB).
+
+\subsection{Consolidaci\'on, Robustez Multimodal, Modulaci\'on y Memoria LLM}
+
+\begin{table}[htbp]
+\centering
+\caption{Validaci\'on de consolidaci\'on Welford, ca\'ida modal, polisemia contextual y \texttt{MemoriaContinuaLLM} en CPU pura.}
+\label{tab:mod_core}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lll}
+\toprule
+Escenario & M\'etrica Principal & Eficiencia / Memoria \\
+\midrule
+Consolidaci\'on CIL (20 tareas, 100 clases, $0$ \textit{replay}) & \textbf{78.96\%} compresi\'on ($5{,}000 \to 1{,}052$), $+0.25$ pts Acc & 4\,ms (Welford + \texttt{rayon}) \\
+Ca\'ida sensorial completa (\texttt{zeros}, 1 de 2 modalidades) & \textbf{95.45\% / 98.22\%} retenci\'on relativa & \textbf{21.6\,$\mu$s/muestra} · 99.5\% ahorro Cholesky \\
+AI4I 2020: 3 perfiles \texttt{SenalModulatoria} en 1 \texttt{.eng} v3 & $+70.0$ pts Recall bajo \textit{priming} · 95/1{,}000 vetos & \textbf{0\,B} al cambiar contexto · 99.9\% ahorro Cholesky \\
+\texttt{MemoriaContinuaLLM} (64D + 1{,}000 MNIST OOD) & \textbf{100.00\%} rechazo OOD · 83.72\% Acc In-Domain & \textbf{21.1\,$\mu$s/hecho} · aislamiento \texttt{ctx} (\textbf{0\,B}) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\section{Discusi\'on y Conclusiones}
+\texttt{Engrama Core} no busca reemplazar redes profundas en extracci\'on sensorial cruda de alta resoluci\'on, sino operar como \textbf{capa determinista de memoria epis\'odica/sem\'antica, aprendizaje continuo sin \textit{replay}, fusi\'on multimodal y verificaci\'on OOD} sobre facetas estructuradas o \textit{embeddings} congelados. En un trabajo compa\~nero (\texttt{Engrama Cortex}) evaluamos su extensi\'on perceptual directa sobre p\'ixeles crudos en CPU. Entre las limitaciones actuales destacan el costo de inferencia lineal en lotes masivos sin indexaci\'on ($K > 50\text{k}$) y la necesidad de calibrar $\lambda_{\text{ridge}}$ bajo cambios severos de dominio en regresi\'on residual. Los resultados cl\'inicos corresponden a investigaci\'on en sistemas de apoyo a la decisi\'on (CDSS) y no constituyen un dispositivo m\'edico certificado.
+
+En conjunto, los resultados demuestran que una arquitectura relacional modulada en Rust puro ofrece aprendizaje continuo sin \textit{replay}, compresi\'on estad\'istica exacta, modulaci\'on contextual sin duplicaci\'on de memoria y seguridad ontol\'ogica auditable en microsegundos.
+
+\begin{thebibliography}{12}
+\bibitem{carpenter1987} G.~A. Carpenter y S.~Grossberg. A massively parallel architecture for a self-organizing neural pattern recognition machine. \textit{CVGIP}, 37(1):54--115, 1987.
+\bibitem{josselyn2020} S.~A. Josselyn y S.~Tonegawa. Memory engrams: Recalling the past and imagining the future. \textit{Science}, 367(6473), 2020.
+\bibitem{kanerva1988} P.~Kanerva. \textit{Sparse Distributed Memory}. MIT Press, 1988.
+\bibitem{kanerva2009} P.~Kanerva. Hyperdimensional computing. \textit{Cognitive Computation}, 1(2):139--159, 2009.
+\bibitem{kirkpatrick2017} J.~Kirkpatrick et~al. Overcoming catastrophic forgetting in neural networks. \textit{PNAS}, 114(13):3521--3526, 2017.
+\bibitem{li2017} Z.~Li y D.~Hoiem. Learning without forgetting. \textit{IEEE TPAMI}, 40(12):2935--2947, 2017.
+\bibitem{matzka2020} S.~Matzka. Explainable artificial intelligence for predictive maintenance applications. \textit{AI4I}, pp.~69--74, 2020.
+\bibitem{reilly1982} D.~L. Reilly, L.~N. Cooper y C.~Elbaum. A neural model for category learning. \textit{Biological Cybernetics}, 45(1):35--41, 1982.
+\bibitem{sabour2017} S.~Sabour, N.~Frosst y G.~E. Hinton. Dynamic routing between capsules. \textit{NeurIPS}, 30, 2017.
+\bibitem{semon1904} R.~Semon. \textit{Die Mneme als erhaltendes Prinzip im Wechsel des organischen Geschehens}. Wilhelm Engelmann, 1904.
+\bibitem{vandeven2019} G.~M. van~de~Ven y A.~S. Tolias. Three scenarios for continual learning. \textit{Nature Machine Intelligence}, 4:1185--1197, 2022.
+\bibitem{zenke2017} F.~Zenke, B.~Poole y S.~Ganguli. Continual learning through synaptic intelligence. \textit{ICML}, pp.~3987--3995, 2017.
+\end{thebibliography}
+
+\end{document}

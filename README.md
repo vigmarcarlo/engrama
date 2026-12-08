@@ -10,7 +10,7 @@ Diseñado para **aprendizaje continuo sin *replay***, **fusión multimodal robus
 
 ```text
 Engrama/
-├── Cargo.toml                  # Workspace Rust unificado (0 deps externas)
+├── Cargo.toml                  # Workspace Rust unificado (100% Rust puro)
 ├── pyproject.toml / setup.py   # Empaquetado Python (C-ABI cdylib pura, solo numpy)
 ├── crates/
 │   ├── engrama_core/           # v0.8.0: MotorMultifaceta, faer Cholesky, Welford+rayon, .eng v3 + CRC32, 5 Hooks
@@ -130,8 +130,12 @@ print(res.clase_id, res.confianza, res.refinado, res.delta_confianza)
 * **Referencia de API y formato `.eng` v3:** [docs/api_referencia.md](docs/api_referencia.md)
 * **Reporte Capa Modulatoria `v0.7.1`:** [docs/reportes/reporte_modulacion_v071.md](docs/reportes/reporte_modulacion_v071.md)
 * **Reporte `Engrama Cortex` (`v0.1.0 → v0.2.1`):** [docs/reportes/reporte_engrama_cortex_carril_b.md](docs/reportes/reporte_engrama_cortex_carril_b.md)
-* **Artículo 1 (`engrama_core` v6/v0.7.1):** [docs/paper/engrama_v6_articulo.pdf](docs/paper/engrama_v6_articulo.pdf) · [LaTeX](docs/paper/engrama_v6_articulo.tex) · [Markdown](docs/paper/engrama_v6_articulo.md)
-* **Artículo 2 (`engrama_cortex` v0.1/v0.2.1):** [docs/paper/engrama_cortex_articulo.pdf](docs/paper/engrama_cortex_articulo.pdf) · [LaTeX](docs/paper/engrama_cortex_articulo.tex) · [Markdown](docs/paper/engrama_cortex_articulo.md)
+* **Artículo 1 — Engrama Core:**
+  * *English:* [docs/paper/engrama_core_en.pdf](docs/paper/engrama_core_en.pdf) · [LaTeX](docs/paper/engrama_core_en.tex)
+  * *Castellano:* [docs/paper/engrama_core_es.pdf](docs/paper/engrama_core_es.pdf) · [LaTeX](docs/paper/engrama_core_es.tex)
+* **Artículo 2 — Engrama Cortex:**
+  * *English:* [docs/paper/engrama_cortex_en.pdf](docs/paper/engrama_cortex_en.pdf) · [LaTeX](docs/paper/engrama_cortex_en.tex)
+  * *Castellano:* [docs/paper/engrama_cortex_es.pdf](docs/paper/engrama_cortex_es.pdf) · [LaTeX](docs/paper/engrama_cortex_es.tex)
 
 ## Licencia
 Distribuido bajo licencia **Apache-2.0** — ver [LICENSE](LICENSE).

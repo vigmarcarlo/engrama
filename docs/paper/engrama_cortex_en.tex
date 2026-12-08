@@ -1,0 +1,158 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{geometry}
+\usepackage{hyperref}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{array}
+
+\geometry{margin=2.4cm}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=blue!60!black
+}
+
+\title{\textbf{Engrama Cortex: Backpropagation-Free Visual Perception with Sparse \texttt{k-WTA} Co-Occurrence, Geometric Routing, and Matrix-Free Residual Inference}}
+
+\author{
+  Vigmar Jos\'e Carlo Morales\\
+  \small Independent Researcher --- Engrama Project\\
+  \small \texttt{vigmarcarlo@gmail.com}
+}
+
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Convolutional neural networks trained via global backpropagation dominate computer vision, yet rely on GPUs, non-local weight transport, and suffer catastrophic forgetting under sequential class learning. As the perceptual counterpart to \texttt{Engrama Core}~\cite{carlomorales2026}, we present \textbf{\texttt{Engrama Cortex}}, a multilayer visual architecture implemented in pure Rust (\texttt{matrixmultiply} SGEMM + \texttt{rayon}, $0$\,GPU, $0$\,VRAM) operating directly on raw pixels ($H \times W \times C$) without global backpropagation.
+
+The architecture integrates five local components: (1) patch extraction with local contrast normalization (LCN), native background pruning (skipping up to 49.2\% of uniform patches in $0$ operations), and batch \texttt{SGEMM}-accelerated ZCA whitening and dual-polarity \texttt{CapaV1} projection; (2) \texttt{CapaV2Dispersa} with CSR sparse \texttt{k-WTA} lateral inhibition ($>96\%$ zeros), spherical \textit{K-Means} local dictionary learning, and hybrid $\text{Max}+L_2$ pooling; (3) geometric part consensus (\texttt{EnrutamientoGeometrico}) for logit modulation and structural OOD detection; (4) a residual classification head (\texttt{CabezaResidual}) combining matrix-free Conjugate Gradient Ridge (\texttt{CG-Ridge}, $0$\,MB Gram matrix) with local residual prototypes; and (5) a 1-hop conditional cortical-hippocampal loop (\texttt{inferir\_con\_bucle\_core}) triggering top-down refinement only under uncertainty or degradation.
+
+Evaluated strictly on CPU (12 threads, $0$\,GPU): on \textbf{shifted MNIST ($\pm 3$\,px)} it achieves 94.26\% centered and \textbf{79.12\%} shifted ($+31.94$ pts over flat Engrama); on \textbf{Fashion-MNIST (60k/10k)} it achieves \textbf{84.41\%} static and \textbf{79.30\%} final (\textbf{86.41\%} Avg Inc) on replay-free \textbf{Split-Fashion-MNIST CIL} (26.09\,s), while the conditional loop triggers a second pass on only 4.0\% of clean images ($p_{50}=484\,\mu$s) versus 38.8\% under $8\times 8$ occlusion ($+0.40$ pts); and on full RGB \textbf{CIFAR-10} it reaches \textbf{75.45\%} standard and \textbf{76.36\%} Flip TTA within 4.57\,GB RAM ($50\text{k}\times 1$ views, $0$\,VRAM).
+
+\medskip
+\noindent\textbf{Keywords:} Backpropagation-free vision, sparse \texttt{k-WTA} coding, geometric consensus routing, replay-free visual continual learning, matrix-free \texttt{CG-Ridge}, pure-Rust SGEMM.
+\end{abstract}
+
+\section{Introduction}
+Backpropagation-free visual perception provides a practical alternative for GPU-free edge hardware and on-device continual learning. Operating directly on raw pixels exposes local prototype-based models to four challenges: translation equivariance, illumination and flat-background variance, representation drift under incremental class arrival, and CPU scalability of high-dimensional classifiers.
+
+\textbf{\texttt{Engrama Cortex}} addresses these challenges through a strictly local hierarchy (\texttt{CapaV1} $\to$ \texttt{CapaV2Dispersa} $\to$ \texttt{EnrutamientoGeometrico} $\to$ \texttt{CabezaResidual}), complementing the relational memory of \texttt{Engrama Core}~\cite{carlomorales2026} via a conditional top-down modulation loop.
+
+\section{Related Work}
+This work belongs to the backpropagation-free visual learning literature, alongside ZCA + \textit{k-means} dictionaries~\cite{coates2011}, \textit{PCANet}~\cite{chan2015}, Scattering Networks~\cite{bruna2013}, \textit{SoftHebb}~\cite{journe2023}, and Forward-Forward~\cite{hinton2022}. \texttt{Engrama Cortex} differs by unifying pure-Rust \texttt{SGEMM} projection, CSR sparse \texttt{k-WTA} co-occurrence, geometric part routing, matrix-free \texttt{CG-Ridge} with residual prototypes~\cite{sato1995}, and native coupling with replay-free continual memory.
+
+\section{Architecture}
+
+\subsection{\texttt{SGEMM}-Accelerated \texttt{CapaV1} and Sparse \texttt{CapaV2Dispersa} (\texttt{k-WTA})}
+Each patch $P_{i,j} \in \mathbb{R}^{k\times k\times C}$ undergoes local contrast normalization ($\tilde{P}_{i,j} = (P_{i,j} - \mu_{i,j})/\sqrt{\sigma_{i,j}^2 + \epsilon_0}$) and is pruned in $0$ operations when $\sigma_{i,j} < \tau_{\text{bg}}$. Active patches per image are packed into a contiguous matrix $P \in \mathbb{R}^{N_{\text{act}}\times D}$ and projected via \texttt{matrixmultiply::sgemm} (batch ZCA whitening $Z = P M_{\text{ZCA}}^T$ followed by dictionary projection $S = Z W^T$), emitting \textbf{dual-polarity} activations:
+\begin{equation}
+a^+_m(p) = \max(0,\; s_m - \theta), \qquad
+a^-_m(p) = \max(0,\; -s_m - \theta).
+\end{equation}
+Over the pooled \texttt{V1} map (hybrid pooling $0.5\max(\cdot) + 0.5\sqrt{\sum (\cdot)^2 + \epsilon}$), \texttt{CapaV2Dispersa} enforces CSR sparse \texttt{k-WTA} lateral inhibition ($k \in [16, 32]$, $>96\%$ zeros), extracts $3\times 3$ sparse super-patches, and projects them onto a column-major spherical \textit{K-Means} dictionary. Spatial Pyramid descriptors (\texttt{SPM}~\cite{lazebnik2006}) from \texttt{V1} and \texttt{V2} are concatenated and transformed with the Hellinger kernel ($\sqrt{\cdot}$).
+
+\subsection{Geometric Consensus, Matrix-Free \texttt{CG-Ridge}, and Cortical-Hippocampal Loop}
+In \texttt{EnrutamientoGeometrico}, each active channel $j$ at normalized spatial coordinate $(y, x)$ learns its expected class-center offset $\Delta_{j,c}$ and casts a vote $\hat{p}_{j \to c} = (y, x) + \Delta_{j,c}$. Spatial dispersion $\sigma_c$ yields a consensus score $s_{\text{geo}}(c) = \exp(-\sigma_c^2 / (2\sigma_{\max}^2))$ that modulates final logits and flags structural OOD anomalies when $\min_c \sigma_c > \sigma_{\max}$.
+
+\texttt{CabezaResidual} solves $(X_{\text{std}}^T X_{\text{std}} + \lambda I) W = X_{\text{std}}^T Y$ via \textbf{matrix-free Conjugate Gradient Ridge (\texttt{CG-Ridge})} using simultaneous $K$-class \texttt{SGEMM} with \texttt{f64} accumulation ($0$\,MB Gram matrix), paired with residual prototypes trained locally on $r_i = y_i - S_{\text{ridge}}(x_i)$. Finally, \texttt{inferir\_con\_bucle\_core} runs a fast bottom-up pass into \texttt{Engrama Core} and triggers a single focused second pass with top-down channel priming (\texttt{generar\_priming\_canales}) only when OOD, low confidence, or geometric anomaly is detected.
+
+\section{Experimental Evaluation on Pure CPU (0\,GPU / 0\,VRAM)}
+All experiments ran on an \texttt{AMD Ryzen 5 5600G} (12 threads, Linux x86\_64, Rust \texttt{--release} with native AVX2/FMA instructions).
+
+\begin{table}[htbp]
+\centering
+\caption{Translation equivariance on MNIST ($\pm 3$\,px, 0 augmentation, 20k/5k).}
+\label{tab:v0_en}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+Model & Centered & Shifted ($\pm 3$\,px) & Drop & CPU Train & Infer 5k & Prototypes \\
+\midrule
+Flat \texttt{Engrama Core} (784D) & 92.28\% & 47.18\% & $-45.10\%$ & 67.04\,s & 2{,}708.3\,ms & 3{,}355 \\
+\textbf{Engrama Cortex V1 (48p + SPM)} & \textbf{94.26\%} & \textbf{79.12\%} & \textbf{$-15.14\%$} & \textbf{5.69\,s} & \textbf{642.2\,ms} & \textbf{949} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{\textit{Split-Fashion-MNIST} CIL (5 tasks, 0 replay, task-ID free). On full static (60k/10k), \texttt{V1+V2} achieves \textbf{84.41\%}.}
+\label{tab:v1_en}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+Anti-Drift Strategy & Dataset & Final Acc (10C) & Avg Inc Acc & Forgetting ($F_5$) & CPU Time & Final Acc [T0..T4] \\
+\midrule
+\textbf{Mode A: V1+V2 frozen after T0} & \textbf{60k / 10k} & \textbf{79.30\%} & \textbf{86.41\%} & \textbf{17.50\%} & \textbf{26.09\,s} & [71.7, 71.2, 82.4, 75.2, 96.0]\% \\
+Mode B: Additive V2 (drift) & 20k / 5k & 61.20\% & 63.18\% & 40.87\% & 48.45\,s & [0.0, 56.6, 79.2, 74.2, 95.3]\% \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Conditional \texttt{Cortex $\leftrightarrow$ Core} loop on Fashion-MNIST (10k train / 2k test, 2.47\,s setup) under visual degradation.}
+\label{tab:bucle_en}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+Condition & 1-Pass & Conditional Loop & Delta & \% Refined & $p_{50}$ & $p_{95}$ \\
+\midrule
+Clean & 80.20\% & 80.20\% & $+0.00$ pts & \textbf{4.0\%} & 484\,$\mu$s & 589\,$\mu$s \\
+Low Contrast ($0.35\times$) & 78.80\% & 78.80\% & $+0.00$ pts & \textbf{5.2\%} & 464\,$\mu$s & 673\,$\mu$s \\
+Gaussian Noise ($\sigma = 0.20$) & 48.20\% & 48.20\% & $+0.00$ pts & \textbf{22.2\%} & 498\,$\mu$s & 822\,$\mu$s \\
+Central $8\times 8$ Occlusion & 47.00\% & \textbf{47.40\%} & \textbf{$+0.40$ pts} & \textbf{38.8\%} & 511\,$\mu$s & 827\,$\mu$s \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Full RGB CIFAR-10 ($50\text{k}$ train / $10\text{k}$ test, pure CPU, 0\,GPU, 0 backprop).}
+\label{tab:cifar_en}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\texttt{Engrama Cortex} Configuration & Dim. & Std.\ Acc & Flip TTA & CPU Time & Peak RAM \\
+\midrule
+\texttt{V1}-only (512f dual, $50\text{k}\times 2$) + Cholesky & 4{,}096 & 73.87\% & 74.87\% & 713.3\,s & 3.61\,GB \\
+\texttt{V1}(512f) + \texttt{V2Dispersa}(256c) + Routing + \texttt{CG-Ridge} (SGEMM) & 6{,}144 & 74.54\% & 75.49\% & \textbf{99.6\,s} & \textbf{3.24\,GB} \\
+\textbf{\texttt{V1}(768f) + \texttt{V2Dispersa}(256c) + Routing + \texttt{CG-Ridge} (SGEMM)} & \textbf{8{,}192} & \textbf{75.45\%} & \textbf{76.36\%} & \textbf{147.8\,s} & \textbf{4.57\,GB} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\section{Discussion and Conclusions}
+\texttt{Engrama Cortex} confirms that backpropagation-free visual perception in pure Rust reaches \textbf{76.36\%} on full RGB CIFAR-10 ($50\text{k}\times 1$, 4.57\,GB RAM, $0$\,GPU), \textbf{79.30\%} on replay-free visual continual learning (\textit{Split-Fashion-MNIST}, 26\,s), and selective top-down refinement in microseconds. GPU-trained deep convolutional networks retain a substantial lead on open RGB classification ($>90\%$ on CIFAR-10); accordingly, the architecture is best positioned for GPU-free edge vision and on-device continual learning, or paired via \texttt{Engrama Core} over frozen foundation-model embeddings.
+
+\begin{thebibliography}{8}
+\bibitem{bruna2013} J.~Bruna and S.~Mallat. Invariant scattering convolution networks. \textit{IEEE TPAMI}, 35(8):1872--1886, 2013.
+\bibitem{carlomorales2026} V.~J. Carlo Morales. Engrama Core: A Modulated Relational Memory Architecture for Replay-Free Continual Learning, Multimodal Robustness, and Deterministic OOD Detection. Engrama Project, 2026.
+\bibitem{chan2015} T.~H. Chan et~al. PCANet: A simple deep learning baseline for image classification? \textit{IEEE TIP}, 24(12):5017--5032, 2015.
+\bibitem{coates2011} A.~Coates, A.~Y. Ng, and H.~Lee. An analysis of single-layer networks in unsupervised feature learning. \textit{AISTATS}, pp.~215--223, 2011.
+\bibitem{hinton2022} G.~Hinton. The Forward-Forward algorithm: Some preliminary investigations. \textit{arXiv:2212.13345}, 2022.
+\bibitem{journe2023} A.~Journ\'e, H.~G. Rodriguez, Q.~Guo, and T.~Moraitis. Hebbian deep learning without feedback (\textit{SoftHebb}). \textit{ICLR}, 2023.
+\bibitem{lazebnik2006} S.~Lazebnik, C.~Schmid, and J.~Ponce. Beyond bags of features: Spatial pyramid matching. \textit{CVPR}, pp.~2169--2178, 2006.
+\bibitem{sato1995} A.~Sato and K.~Yamada. Generalized learning vector quantization. \textit{NeurIPS}, 8:423--429, 1995.
+\end{thebibliography}
+
+\end{document}

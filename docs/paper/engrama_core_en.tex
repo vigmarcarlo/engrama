@@ -1,0 +1,194 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{geometry}
+\usepackage{hyperref}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{array}
+
+\geometry{margin=2.4cm}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=blue!60!black
+}
+
+\title{\textbf{Engrama Core: A Modulated Relational Memory Architecture for Replay-Free Continual Learning, Multimodal Robustness, and Deterministic OOD Detection}}
+
+\author{
+  Vigmar Jos\'e Carlo Morales\\
+  \small Independent Researcher --- Engrama Project\\
+  \small \texttt{vigmarcarlo@gmail.com}
+}
+
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Deep neural networks trained via global backpropagation excel at raw sensory perception, yet face persistent structural limitations in Class-Incremental Learning, resource-constrained edge deployment, deterministic safety enforcement, and Out-of-Distribution (OOD) detection. We present \textbf{\texttt{Engrama Core}}, a modulated relational memory architecture implemented in pure Rust (\texttt{faer} + \texttt{rayon}, zero system C/Fortran dependencies, $0$\,GPU) with a zero-copy C-ABI interface for Python/NumPy. Replacing shared scalar weights, the architecture couples five mechanisms: (1) decoupled multimodal facets (\texttt{EngramaMultifaceta}) with $O(M)$ dynamic attention resilient to complete sensor dropout; (2) shared precision banks (\texttt{PrecisionModal::Compartida}) and regularized Mahalanobis projection ($\Sigma + \lambda I$) under feature collinearity; (3) data-free parallel Welford consolidation and online \texttt{IndiceIVF} indexing with exact triangle-inequality pruning; (4) contextual modulation (\texttt{SenalModulatoria}), 1-hop associative graph propagation, and short-circuit ontological safety vetoes; and (5) full causal traceability (\texttt{.explicar()}) with \texttt{CRC32}-verified binary persistence.
+
+Evaluated strictly on CPU, \texttt{Engrama Core} achieves \textbf{96.06\%} on \textbf{Split-MNIST} ($0$ replay, 2.68\% forgetting), \textbf{84.40\%} on \textbf{Split-Fashion-MNIST} over frozen 64D embeddings (surpassing NCM by $+12.4$ pts and MLP + 2{,}000 replay by $+29.9$ pts) with \textbf{100.00\%} real MNIST OOD rejection, \textbf{79.26\% F1} and \textbf{100.0\%} Zero-Day detection on \textbf{AI4I 2020} (9.89\,$\mu$s/sample), and \textbf{99.19\%} selective accuracy on \textbf{ECG5000} (43.39\,$\mu$s/beat). Under 20-task continual consolidation (100 classes, $0$ replay), Welford merging compresses \textbf{78.96\%} of prototypes in 4\,ms with $+0.25$ pts accuracy gain; under complete zero-dropout of one modality it retains \textbf{95.45\%--98.22\%} at 21.6\,$\mu$s/sample while saving \textbf{99.5\%--99.9\%} of Cholesky memory; and as a continual LLM memory layer (\texttt{MemoriaContinuaLLM}) it inserts facts in \textbf{21.1\,$\mu$s/fact} with \textbf{100.00\%} OOD rejection and \textbf{0\,B} overhead for contextual switching.
+
+\medskip
+\noindent\textbf{Keywords:} Replay-free continual learning, modulated associative memory, OOD / Zero-Day detection, Welford consolidation, Mahalanobis metric, pure-Rust edge inference.
+\end{abstract}
+
+\section{Introduction}
+Deep learning architectures built on scalar neurons ($y = \sigma(\sum_i w_i x_i + b)$) and global backpropagation exhibit four recurrent limitations in safety-critical, edge, and continual learning deployments: catastrophic forgetting under replay-free Class-Incremental Learning~\cite{vandeven2019}, overconfident predictions on OOD inputs and Zero-Day faults, inability to guarantee deterministic physical or clinical constraints without extensive negative sampling, and high online adaptation cost.
+
+In systems neuroscience~\cite{semon1904,josselyn2020}, rapid associative memory operates separately from slow sensory representation learning, decoupling invariant memory traces from neuromodulatory signals that adjust gain, context, and retrieval priority. Building on this separation, \textbf{\texttt{Engrama Core}} formalizes a self-referential relational unit designed as an episodic/semantic memory, multimodal fusion, and deterministic verification layer over structured data or frozen foundation-model embeddings.
+
+\section{Related Work}
+Our architecture synthesizes and extends five research threads: Sparse Distributed Memory~\cite{kanerva1988} (extended with continuous Mahalanobis metrics, homeostasis, and shared precision banks), ART/RCE networks~\cite{carpenter1987,reilly1982} (incorporating a 4D directional relational signature, \texttt{top\_k} RBF resonance, exact IVF pruning, and second-order consolidation), Hyperdimensional Computing~\cite{kanerva2009} (preserving direct per-facet interpretability), Capsule Networks~\cite{sabour2017} (replacing gradient-based routing with sparse contextual modulation), and continual learning baselines including EWC~\cite{kirkpatrick2017}, SI~\cite{zenke2017}, LwF~\cite{li2017}, and Nearest Class Mean (NCM).
+
+\section{Architecture and Mathematical Formulation}
+
+\subsection{Multifacet Engram Unit and Adaptive Precision}
+Each unit stores $M$ decoupled modal facets $\{(m, \mu_m, \Omega_m, w_m, n_m)\}_{m=1}^M$ alongside outgoing Hebbian graph edges $\mathcal{E}_i \subset \mathbb{N} \times \mathbb{N} \times [0,1]$ and a consolidation state. To prevent $O(D^2)$ memory blow-up on high-dimensional embeddings, the precision matrix $\Omega_m = (\Sigma_m + \lambda I)^{-1}$ uses an adaptive representation:
+\begin{itemize}
+  \item \textbf{Full Cholesky ($D \le 128$):} factorization $C C^T = \Sigma_m + \lambda I$ via \texttt{faer} and packed triangular solve $L = C^{-1}$, evaluating $d_M^2(x_m) = \|L(x_m - \mu_m)\|_2^2$.
+  \item \textbf{Diagonal ($D > 128$):} element-wise precision $\Omega_{m,ii} = (\sigma_{m,i}^2 + \lambda)^{-1}$ in $O(D)$ time.
+  \item \textbf{Shared Precision Bank (\texttt{PrecisionModal::Compartida}):} multiple engrams reference a shared bank $\Omega_b$ with a local scale $\kappa_i > 0$, reducing precision memory from $O(K D^2)$ to $O(B D^2)$ with $B \ll K$.
+\end{itemize}
+For collinear tabular facets, \texttt{ProyectorMahalanobis} precomputes $W = \operatorname{diag}(\sqrt{\omega_{\text{partial}}})\,L^{-1}\operatorname{diag}(1/\sigma)$ so weighted Mahalanobis distance reduces to standard Euclidean distance in $z = W(x - \mu)$, preserving the exact triangle inequality for \texttt{IndiceIVF}. In continuous regression, residual mode combines a regularized linear trend $\hat{y}_{\text{base}}(x)$ with a soft OOD gate $\gamma_{\text{ood}}(x) = \exp(-d_{\min}^2 / (2\epsilon_{\text{eff}}^2))$.
+
+\subsection{Dynamic Multimodal Attention and Contextual Modulation}
+Given a multimodal query $\{x_m\}$, any missing, non-finite, or zero-norm modality ($\|x_m\|_2 < \epsilon_{\text{sensor}}$) receives zero confidence ($\text{conf}_m = 0$). For active modalities, under a contextual modulatory signal $\mathcal{S} = (c_{\text{id}}, \{g_m\}, \{g_{m,j}\}, \tau_{\text{rbf}}, \{\pi_y\})$ that leaves base centroids immutable:
+\begin{equation}
+\text{conf}_m = \exp\!\left(-\frac{\tilde{d}_m^2(x_m; g_{m,\cdot})}{2\,\tau_{\text{rbf}}}\right), \qquad
+\alpha_m = \frac{\text{conf}_m \cdot (w_m g_m)}{\sum_k \text{conf}_k \cdot (w_k g_k)},
+\end{equation}
+where $\tilde{d}_m^2 = \frac{1}{D_m} d_M^2$. The base score $s_0(e) = \sum_m \alpha_m \text{conf}_m$ is modulated by 1-hop associative propagation over \texttt{vecinos\_grafo} from top activated engrams and class priming $\pi_{y(e)}$. Prior to scoring, ontological invariants $\mathcal{I} = \{\phi_1,\dots,\phi_r\}$ execute in short-circuit; any violation emits \texttt{VetoOntologico} and logs the violated rule in \texttt{TrazaMultifaceta} (\texttt{.explicar()}).
+
+\subsection{Data-Free Welford Consolidation and Binary Integrity}
+Within each \texttt{IndiceIVF} cell, same-class episodic engrams with symmetrized mutual Mahalanobis distance $\frac{1}{2}(\tilde{d}_A(\mu_B) + \tilde{d}_B(\mu_A)) < \theta_{\text{sim}}$ merge into a consolidated semantic schema via exact parallel Welford moments without raw data replay:
+\begin{equation}
+\mu_{AB} = \frac{n_A \mu_A + n_B \mu_B}{n_A + n_B}, \qquad
+\Sigma_{AB} = \frac{n_A \Sigma_A + n_B \Sigma_B}{n_A + n_B} + \frac{n_A n_B}{(n_A + n_B)^2}(\mu_A - \mu_B)(\mu_A - \mu_B)^T.
+\end{equation}
+Binary persistence (\texttt{.eng} v3) uses a fixed 32-byte header with structural flags and IEEE 802.3 \texttt{CRC32} checksum verification over the full payload, rejecting single-bit corruption.
+
+\section{Experimental Evaluation}
+All experiments ran strictly on CPU (\texttt{AMD Ryzen 5 5600G}, 12 threads, Linux x86\_64, $0$\,GPU) using the compiled Rust library (\texttt{--release}, LTO) and its zero-copy C-ABI bridge.
+
+\subsection{Replay-Free Continual Learning and OOD Detection}
+
+\begin{table}[htbp]
+\centering
+\caption{Split-MNIST (Class-Incremental, 5 tasks, 60k/10k, 196D) on CPU.}
+\label{tab:split_mnist_en}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+Model & Replay & Acc ($A_5$) & Forgetting ($F_5$) & Infer 10k & Memory \\
+\midrule
+MLP (128,) no replay & 0 & 19.44\% & 99.43\% & 9.77\,ms & --- \\
+EWC / SI / LwF~\cite{vandeven2019} & 0 & 19.99--23.85\% & $\sim$95--99\% & --- & --- \\
+MLP (128,) + Replay (500) & 500 & 61.47\% & 48.13\% & 9.61\,ms & 500 imgs \\
+MLP (128,) + Replay (2{,}000) & 2{,}000 & 83.39\% & 19.59\% & 11.11\,ms & 2{,}000 imgs \\
+\textbf{Engrama Core Compact (IVF $p=8$)} & \textbf{0} & \textbf{94.31\%} & \textbf{4.30\%} & \textbf{188.4\,ms} & 2{,}201 tr \\
+\textbf{Engrama Core Fine (IVF $p=8$)} & \textbf{0} & \textbf{95.88\%} & \textbf{2.68\%} & \textbf{445.8\,ms} & 7{,}386 tr \\
+\textbf{Engrama Core Fine (exact)} & \textbf{0} & \textbf{96.06\%} & \textbf{2.68\%} & 1{,}181.0\,ms & 7{,}386 tr \\
+MLP (128,) Static (upper bound) & All & 97.98\% & N/A & 97.64\,ms & --- \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Split-Fashion-MNIST on frozen 64D embeddings (unsupervised Conv-AE) and cross-dataset OOD rejection on 10{,}000 MNIST digits.}
+\label{tab:frozen_emb_en}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+Model on 64D Embeddings & Replay & Acc ($A_5$) & Forgetting ($F_5$) & Train & Infer 10k & MNIST OOD Rejection \\
+\midrule
+Linear Probe (SGD) & 0 & 19.94\% & 98.80\% & 0.34\,s & 1.43\,ms & --- \\
+MLP (128,) no replay & 0 & 21.33\% & 96.75\% & 0.66\,s & 10.81\,ms & --- \\
+MLP (128,) + Replay (2{,}000) & 2{,}000 & 54.47\% & 55.18\% & 0.67\,s & 7.98\,ms & --- \\
+Nearest Class Mean (NCM) & 0 & 72.03\% & 14.51\% & 0.02\,s & 1.32\,ms & 90.58\% (AUROC 0.979) \\
+\textbf{Engrama Core Compact (IVF)} & \textbf{0} & \textbf{82.56\%} & \textbf{14.86\%} & \textbf{1.92\,s} & \textbf{82.37\,ms} & --- \\
+\textbf{Engrama Core Fine (IVF)} & \textbf{0} & \textbf{84.40\%} & \textbf{12.19\%} & \textbf{2.63\,s} & \textbf{105.19\,ms} & \textbf{100.00\%} (AUROC 0.978) \\
+MLP (128,) Static (upper bound) & All & 88.18\% & N/A & 4.94\,s & 14.19\,ms & 14.00\% (AUROC 0.665) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Industrial and Clinical Domains with Deterministic Invariants}
+
+\begin{table}[htbp]
+\centering
+\caption{AI4I 2020 Predictive Maintenance~\cite{matzka2020} (7k train / 3k test) and Zero-Day PWF detection.}
+\label{tab:ai4i_en}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+Model & Acc & Recall & \textbf{Fault F1} & Train & Latency & Zero-Day PWF \\
+\midrule
+MLPClassifier (64, 32) & 97.60\% & 50.98\% & 59.09\% & 2{,}698\,ms & 2.62\,$\mu$s & 10.7\% (3/28) \\
+RandomForest (100) & 98.50\% & 64.71\% & 74.58\% & 596\,ms & 4.55\,$\mu$s & 10.7\% (3/28) \\
+HistGradientBoosting & 98.50\% & 66.67\% & 75.14\% & 277\,ms & 1.88\,$\mu$s & 7.1\% (2/28) \\
+\textbf{Engrama Core (Mahalanobis + Phys.\ Inv.)} & \textbf{98.50\%} & \textbf{84.31\%} & \textbf{79.26\%} & \textbf{27.3\,ms} & \textbf{9.89\,$\mu$s} & \textbf{82.1--100.0\%} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+On \textbf{ECG5000} (140D, Cosine, 1 thread, exact IVF), \texttt{Engrama Core} achieves \textbf{99.19\%} selective accuracy (99.04\% macro-F1) across 486 prototypes at \textbf{43.39\,$\mu$s/beat}, doubling the Zero-Day recall of \texttt{IsolationForest} (73.40\% vs.\ 36.38\%) with $6\times$ fewer false alarms (0.91\% vs.\ 5.25\%). On \textbf{UCI Heart Disease} (5 seeds), it attains \textbf{82.7\% $\pm$ 2.5\%} Acc and \textbf{81.0\% $\pm$ 2.7\%} F1 in 0.47\,ms training ($164\times$--$332\times$ faster than HistGB/RF/MLP) with 100\% deterministic \texttt{qSOFA} vetoes. On collinear nonlinear regression (\texttt{RepeatedKFold 5$\times$2}), residual mode achieves \textbf{$R^2 = 0.9126$} vs.\ 0.7141 (Ridge) and 0.9070 (HistGB).
+
+\subsection{Consolidation, Multimodal Robustness, Modulation, and LLM Memory}
+
+\begin{table}[htbp]
+\centering
+\caption{Welford consolidation, sensor dropout, contextual polysemy, and \texttt{MemoriaContinuaLLM} on CPU.}
+\label{tab:mod_core_en}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lll}
+\toprule
+Scenario & Primary Metric & Efficiency / Memory \\
+\midrule
+CIL Consolidation (20 tasks, 100 classes, $0$ replay) & \textbf{78.96\%} compression ($5{,}000 \to 1{,}052$), $+0.25$ pts Acc & 4\,ms (Welford + \texttt{rayon}) \\
+Complete sensor dropout (\texttt{zeros}, 1 of 2 modalities) & \textbf{95.45\% / 98.22\%} relative retention & \textbf{21.6\,$\mu$s/sample} · 99.5\% Cholesky savings \\
+AI4I 2020: 3 \texttt{SenalModulatoria} profiles on 1 \texttt{.eng} v3 & $+70.0$ pts Fault Recall under priming · 95/1{,}000 vetoes & \textbf{0\,B} context switch · 99.9\% Cholesky savings \\
+\texttt{MemoriaContinuaLLM} (64D + 1{,}000 MNIST OOD) & \textbf{100.00\%} OOD rejection · 83.72\% In-Domain Acc & \textbf{21.1\,$\mu$s/fact} · \texttt{ctx} isolation (\textbf{0\,B}) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\section{Discussion and Conclusions}
+\texttt{Engrama Core} is not intended to replace deep networks for raw high-resolution sensory encoding, but rather to serve as a \textbf{deterministic episodic/semantic memory, replay-free continual learning, multimodal fusion, and OOD verification layer} over structured facets or frozen embeddings. In a companion paper (\texttt{Engrama Cortex}), we evaluate its perceptual extension operating directly on raw pixels on CPU. Remaining limitations include linear lookup cost on unindexed massive stores ($K > 50\text{k}$) and conservative $\lambda_{\text{ridge}}$ tuning under severe domain shift in residual regression. Clinical benchmarks represent applied Clinical Decision Support System (CDSS) research and do not constitute a certified medical device.
+
+Overall, these results demonstrate that a pure-Rust modulated relational memory architecture delivers replay-free continual learning, exact second-order consolidation, zero-overhead contextual switching, and auditable ontological safety in microseconds.
+
+\begin{thebibliography}{12}
+\bibitem{carpenter1987} G.~A. Carpenter and S.~Grossberg. A massively parallel architecture for a self-organizing neural pattern recognition machine. \textit{CVGIP}, 37(1):54--115, 1987.
+\bibitem{josselyn2020} S.~A. Josselyn and S.~Tonegawa. Memory engrams: Recalling the past and imagining the future. \textit{Science}, 367(6473), 2020.
+\bibitem{kanerva1988} P.~Kanerva. \textit{Sparse Distributed Memory}. MIT Press, 1988.
+\bibitem{kanerva2009} P.~Kanerva. Hyperdimensional computing. \textit{Cognitive Computation}, 1(2):139--159, 2009.
+\bibitem{kirkpatrick2017} J.~Kirkpatrick et~al. Overcoming catastrophic forgetting in neural networks. \textit{PNAS}, 114(13):3521--3526, 2017.
+\bibitem{li2017} Z.~Li and D.~Hoiem. Learning without forgetting. \textit{IEEE TPAMI}, 40(12):2935--2947, 2017.
+\bibitem{matzka2020} S.~Matzka. Explainable artificial intelligence for predictive maintenance applications. \textit{AI4I}, pp.~69--74, 2020.
+\bibitem{reilly1982} D.~L. Reilly, L.~N. Cooper, and C.~Elbaum. A neural model for category learning. \textit{Biological Cybernetics}, 45(1):35--41, 1982.
+\bibitem{sabour2017} S.~Sabour, N.~Frosst, and G.~E. Hinton. Dynamic routing between capsules. \textit{NeurIPS}, 30, 2017.
+\bibitem{semon1904} R.~Semon. \textit{Die Mneme als erhaltendes Prinzip im Wechsel des organischen Geschehens}. Wilhelm Engelmann, 1904.
+\bibitem{vandeven2019} G.~M. van~de~Ven and A.~S. Tolias. Three scenarios for continual learning. \textit{Nature Machine Intelligence}, 4:1185--1197, 2022.
+\bibitem{zenke2017} F.~Zenke, B.~Poole, and S.~Ganguli. Continual learning through synaptic intelligence. \textit{ICML}, pp.~3987--3995, 2017.
+\end{thebibliography}
+
+\end{document}
