@@ -55,9 +55,9 @@ La arquitectura converge e integra avances de cinco familias: \textit{Sparse Dis
 \subsection{Unidad Engram\'atica Multifaceta y Precisi\'on Adaptativa}
 Cada unidad almacena $M$ facetas modales desacopladas $\{(m, \mu_m, \Omega_m, w_m, n_m)\}_{m=1}^M$ junto con aristas hebbianas salientes $\mathcal{E}_i \subset \mathbb{N} \times \mathbb{N} \times [0,1]$ y un estado de consolidaci\'on. Para evitar la explosi\'on $O(D^2)$ en \textit{embeddings} de alta dimensi\'on, la precisi\'on $\Omega_m = (\Sigma_m + \lambda I)^{-1}$ adopta una representaci\'on adaptativa:
 \begin{itemize}
-  \item \textbf{Cholesky completa ($D \le 128$):} factorizaci\'on $C C^T = \Sigma_m + \lambda I$ v\'ia \texttt{faer} y resoluci\'on triangular $L = C^{-1}$ empaquetada, evaluando $d_M^2(x_m) = \|L(x_m - \mu_m)\|_2^2$.
+  \item \textbf{Cholesky completa ($D \le 128$):} factorizaci\'on $C C^T = \Sigma_m + \lambda I$ v\'ia \texttt{faer 0.20} y resoluci\'on triangular $L = C^{-1}$ empaquetada, evaluando $d_M^2(x_m) = \|L(x_m - \mu_m)\|_2^2$.
   \item \textbf{Diagonal ($D > 128$):} precisi\'on elemento a elemento $\Omega_{m,ii} = (\sigma_{m,i}^2 + \lambda)^{-1}$ en tiempo $O(D)$.
-  \item \textbf{Banco compartido (\texttt{PrecisionModal::Compartida}):} m\'ultiples engramas referencian un \'unico banco $\Omega_{b}$ con escala local $\kappa_i > 0$, reduciendo la huella de memoria de $O(K D^2)$ a $O(B D^2)$ con $B \ll K$.
+  \item \textbf{Banco compartido (\texttt{PrecisionModal::Compartida}):} m\'ultiples engramas referencian un \'unico banco $\Omega_{b}$ con escala local $\kappa_i > 0$, reduciendo la huella de memoria de $O(K D^2)$ a $O(B D^2)$ con $B \ll K$ (ahorro de 99.5\%--99.9\% en memoria Cholesky; p.~ej., $166{,}752\,\text{B} \to 96\,\text{B}$ en AI4I 2020).
 \end{itemize}
 En facetas tabulares colineales, \texttt{ProyectorMahalanobis} precompone $W = \operatorname{diag}(\sqrt{\omega_{\text{parcial}}})\,L^{-1}\operatorname{diag}(1/\sigma)$ de modo que la distancia ponderada equivale a la Euclidiana est\'andar en $z = W(x - \mu)$, preservando la desigualdad triangular exacta para el \'indice espacial \texttt{IndiceIVF}. En regresi\'on continua, el modo residual combina una tendencia lineal regularizada $\hat{y}_{\text{base}}(x)$ con una compuerta OOD suave $\gamma_{\text{ood}}(x) = \exp(-d_{\min}^2 / (2\epsilon_{\text{ef}}^2))$.
 
@@ -162,14 +162,21 @@ En \textbf{ECG5000} (140D, Coseno, 1 hilo, IVF exacto), \texttt{Engrama Core} ob
 \toprule
 Escenario & M\'etrica Principal & Eficiencia / Memoria \\
 \midrule
-Consolidaci\'on CIL (20 tareas, 100 clases, $0$ \textit{replay}) & \textbf{78.96\%} compresi\'on ($5{,}000 \to 1{,}052$), $+0.25$ pts Acc & 4\,ms (Welford + \texttt{rayon}) \\
-Ca\'ida sensorial completa (\texttt{zeros}, 1 de 2 modalidades) & \textbf{95.45\% / 98.22\%} retenci\'on relativa & \textbf{21.6\,$\mu$s/muestra} · 99.5\% ahorro Cholesky \\
-AI4I 2020: 3 perfiles \texttt{SenalModulatoria} en 1 \texttt{.eng} v3 & $+70.0$ pts Recall bajo \textit{priming} · 95/1{,}000 vetos & \textbf{0\,B} al cambiar contexto · 99.9\% ahorro Cholesky \\
-\texttt{MemoriaContinuaLLM} (64D + 1{,}000 MNIST OOD) & \textbf{100.00\%} rechazo OOD · 83.72\% Acc In-Domain & \textbf{21.1\,$\mu$s/hecho} · aislamiento \texttt{ctx} (\textbf{0\,B}) \\
+Consolidaci\'on CIL (20 tareas, 100 clases \textit{Split-CIFAR100}, $0$ \textit{replay}) & \textbf{78.96\%} compresi\'on ($5{,}000 \to 1{,}052$), $99.75\% \to 100.00\%$ Acc & 4\,ms (Welford + \texttt{rayon}) \\
+Ca\'ida sensorial completa (\texttt{zeros}, 1 de 2 modalidades) & \textbf{95.45\% / 98.22\%} retenci\'on relativa & \textbf{21.57\,$\mu$s/muestra} $\cdot$ 99.5\% ahorro Cholesky \\
+AI4I 2020: 3 perfiles \texttt{SenalModulatoria} en 1 \texttt{.eng} v3 & Recall Fallo $12.50\% \to 82.50\%$ ($+70.0$ pts) $\cdot$ 95/1{,}000 vetos & \textbf{0\,B} cambio ctx $\cdot$ $166{,}752 \to 96$\,B (99.9\%) \\
+\texttt{MemoriaContinuaLLM} (64D + 1{,}000 MNIST OOD) & \textbf{100.00\%} rechazo OOD $\cdot$ 83.72\% Acc In-Domain & \textbf{21.1\,$\mu$s/hecho} $\cdot$ aislamiento \texttt{ctx} (\textbf{0\,B}) \\
 \bottomrule
 \end{tabular}%
 }
 \end{table}
+
+\subsection{Reproducibilidad y Artefactos}
+El c\'odigo fuente completo, los \textit{crates} Rust (\texttt{engrama\_core v0.8.0}, \texttt{engrama\_ffi v0.8.0}), los enlaces Python y los \textit{benchmarks} corresponden a la etiqueta \texttt{v0.8.0-rust-blas} del repositorio Engrama, archivada permanentemente en \texttt{[Zenodo DOI: 10.5281/zenodo.XXXXXXX]}. Todas las cifras reportadas son reproducibles en CPU mediante:
+\begin{itemize}
+  \item \texttt{cargo run --release -p engrama\_core --example bench\_split\_mnist} (Tabla~\ref{tab:split_mnist}), \texttt{bench\_ai4i} (Tabla~\ref{tab:ai4i}) y \texttt{bench\_ecg\_arritmias}.
+  \item \texttt{python3 benchmarks/core/bench\_consolidacion\_cil.py}, \texttt{benchmarks/core/bench\_multimodal\_drop.py} y \texttt{benchmarks/core/bench\_modulacion\_v071.py} (Tabla~\ref{tab:mod_core}).
+\end{itemize}
 
 \section{Discusi\'on y Conclusiones}
 \texttt{Engrama Core} no busca reemplazar redes profundas en extracci\'on sensorial cruda de alta resoluci\'on, sino operar como \textbf{capa determinista de memoria epis\'odica/sem\'antica, aprendizaje continuo sin \textit{replay}, fusi\'on multimodal y verificaci\'on OOD} sobre facetas estructuradas o \textit{embeddings} congelados. En un trabajo compa\~nero (\texttt{Engrama Cortex}) evaluamos su extensi\'on perceptual directa sobre p\'ixeles crudos en CPU. Entre las limitaciones actuales destacan el costo de inferencia lineal en lotes masivos sin indexaci\'on ($K > 50\text{k}$) y la necesidad de calibrar $\lambda_{\text{ridge}}$ bajo cambios severos de dominio en regresi\'on residual. Los resultados cl\'inicos corresponden a investigaci\'on en sistemas de apoyo a la decisi\'on (CDSS) y no constituyen un dispositivo m\'edico certificado.

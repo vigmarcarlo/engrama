@@ -136,6 +136,27 @@ print(res.clase_id, res.confianza, res.refinado, res.delta_confianza)
 * **Artículo 2 — Engrama Cortex:**
   * *English:* [docs/paper/engrama_cortex_en.pdf](docs/paper/engrama_cortex_en.pdf) · [LaTeX](docs/paper/engrama_cortex_en.tex)
   * *Castellano:* [docs/paper/engrama_cortex_es.pdf](docs/paper/engrama_cortex_es.pdf) · [LaTeX](docs/paper/engrama_cortex_es.tex)
+* **Metadatos de envío arXiv / Zenodo:** [docs/paper/METADATOS_ENVIO.md](docs/paper/METADATOS_ENVIO.md)
+
+## Cita (BibTeX)
+
+```bibtex
+@misc{carlomorales2026engramacore,
+  author       = {Carlo Morales, Vigmar Jos{\'e}},
+  title        = {Engrama Core: A Modulated Relational Memory Architecture for Replay-Free Continual Learning, Multimodal Robustness, and Deterministic OOD Detection},
+  year         = {2026},
+  howpublished = {arXiv preprint (Engrama Project v0.8.0)},
+  note         = {Software archived at Zenodo DOI: 10.5281/zenodo.XXXXXXX}
+}
+
+@misc{carlomorales2026engramacortex,
+  author       = {Carlo Morales, Vigmar Jos{\'e}},
+  title        = {Engrama Cortex: Backpropagation-Free Visual Perception with Sparse k-WTA Co-Occurrence, Geometric Routing, and Matrix-Free Residual Inference},
+  year         = {2026},
+  howpublished = {arXiv preprint (Engrama Project v0.3.0)},
+  note         = {Software archived at Zenodo DOI: 10.5281/zenodo.XXXXXXX}
+}
+```
 
 ## Licencia
 Distribuido bajo licencia **Apache-2.0** — ver [LICENSE](LICENSE).
