@@ -3,10 +3,13 @@
 use std::thread;
 use std::time::Instant;
 
+use engrama_core::{MotorMultifaceta, ResultadoMultifaceta, SenalModulatoria};
+
 use crate::cabeza_epocas::{CabezaCortex, ConfigCabezaCortex, ResumenEpoca};
 use crate::capa_visual::{
     calcular_eta_cuadrado_canales, CapaV1, CapaV2, ConfigV1, ConfigV2, MapaActivacion,
 };
+use crate::enrutamiento::EnrutamientoGeometrico;
 use crate::parche::{muestrear_parches, BlanqueadorZca, ConfigParche, Imagen2D};
 use crate::pooling::{PiramideEspacial, PoolEspacial};
 
@@ -403,6 +406,161 @@ impl EngramaCortex {
         let (x_flip, _, _, _) = self.extraer_lote_paralelo(&imgs_flip, false);
         let (acc_tta, _) = self.cabeza.evaluar_lote_tta(&x_orig, &x_flip, etiquetas);
         (acc_norm, acc_tta, ms_norm)
+    }
+
+    /// Hook 5 (`v0.7.1`): Bucle cortical-hipocampal condicional de 1 salto.
+    ///
+    /// 1. Ejecuta una pasada rápida *bottom-up* (`V1 -> V2 -> SPM -> MotorMultifaceta`).
+    /// 2. **Únicamente** cuando `MotorMultifaceta` reporta `es_ood` o `confianza < umbral_refinamiento`
+    ///    (o `EnrutamientoGeometrico` reporta `anomalia_estructural`), genera ganancias *top-down*
+    ///    vía `generar_priming_canales` sobre las clases candidatas y ejecuta una única segunda
+    ///    pasada focalizada, registrando si hubo refinamiento y el cambio de confianza.
+    pub fn inferir_con_bucle_core(
+        &self,
+        img: &Imagen2D,
+        motor: &mut MotorMultifaceta,
+        router: Option<&EnrutamientoGeometrico>,
+        umbral_refinamiento: f32,
+        piso_priming: f32,
+    ) -> ResultadoBucleCortical {
+        // --- Pasada 1 (bottom-up rápida) ---
+        let (mapa_v1, _) = self.v1.transformar(img, &self.config.parche);
+        let pool_v1 = self.config.pool_v1.aplicar(&mapa_v1);
+        let mapa_v2 = self.v2.transformar(&pool_v1);
+        let pool_v2 = self.config.pool_v2.aplicar(&mapa_v2);
+
+        let desc1 = self.codificar_descriptor_f32(&pool_v1, &pool_v2);
+        let res1 = motor.inferir_modulado(&[(0, &desc1)], None, None);
+        let conf1 = res1.confianza;
+
+        let geo_res = router.map(|r| r.evaluar(&pool_v2));
+        let anomalia_geo = geo_res
+            .as_ref()
+            .map(|g| g.anomalia_estructural)
+            .unwrap_or(false);
+
+        let necesita_refinamiento =
+            res1.es_ood || res1.confianza < umbral_refinamiento || anomalia_geo;
+
+        if !necesita_refinamiento {
+            return ResultadoBucleCortical {
+                resultado: res1,
+                hubo_refinamiento: false,
+                pasadas: 1,
+                confianza_pasada1: conf1,
+                delta_confianza: 0.0,
+                anomalia_estructural: anomalia_geo,
+            };
+        }
+
+        // --- Pasada 2 focalizada (top-down priming desde clases candidatas) ---
+        let mut candidatas: Vec<usize> = Vec::new();
+        if let Some(c) = res1.clase_id {
+            candidatas.push(c as usize);
+        }
+        if let Some(ref g) = geo_res {
+            if !candidatas.contains(&g.mejor_clase_geo) {
+                candidatas.push(g.mejor_clase_geo);
+            }
+        }
+
+        let ganancia_td = router.map(|r| r.generar_priming_canales(&candidatas, piso_priming));
+
+        // Aplicar ganancia top-down en V1 (si coincide en canales) o sobre pool_v2 sin mutar pesos
+        let (pool_v1_mod, mut pool_v2_mod) = if let Some(ref g) = ganancia_td {
+            if g.len() == self.v1.canales_salida() || g.len() == self.v1.num_prototipos() {
+                let (mv1_m, _) =
+                    self.v1
+                        .transformar_modulado(img, &self.config.parche, Some(g), None);
+                let pv1_m = self.config.pool_v1.aplicar(&mv1_m);
+                let mv2_m = self.v2.transformar(&pv1_m);
+                let pv2_m = self.config.pool_v2.aplicar(&mv2_m);
+                (pv1_m, pv2_m)
+            } else {
+                let mut pv2_m = pool_v2.clone();
+                if g.len() == pv2_m.canales {
+                    for celda in pv2_m.datos.chunks_exact_mut(pv2_m.canales) {
+                        for (v, &gc) in celda.iter_mut().zip(g.iter()) {
+                            *v *= gc;
+                        }
+                    }
+                }
+                (pool_v1.clone(), pv2_m)
+            }
+        } else {
+            (pool_v1.clone(), pool_v2.clone())
+        };
+
+        // Si había ganancia sobre pool_v2 y además coincidió con V1, no sobreescribir
+        let _ = &mut pool_v2_mod;
+        let desc2 = self.codificar_descriptor_f32(&pool_v1_mod, &pool_v2_mod);
+        let priming_clases: Vec<(u32, f32)> = candidatas.iter().map(|&c| (c as u32, 0.08)).collect();
+        let senal = SenalModulatoria {
+            contexto_id: 2,
+            ganancia_modal: Vec::new(),
+            ganancia_canal: Vec::new(),
+            temperatura_rbf: 1.25,
+            priming_clases,
+        };
+        let res2 = motor.inferir_modulado(&[(0, &desc2)], None, Some(&senal));
+        let delta = res2.confianza - conf1;
+
+        ResultadoBucleCortical {
+            resultado: res2,
+            hubo_refinamiento: true,
+            pasadas: 2,
+            confianza_pasada1: conf1,
+            delta_confianza: delta,
+            anomalia_estructural: anomalia_geo,
+        }
+    }
+
+    fn codificar_descriptor_f32(
+        &self,
+        pool_v1: &MapaActivacion,
+        pool_v2: &MapaActivacion,
+    ) -> Vec<f32> {
+        let d2 = self.config.spm_v2.codificar_f32(pool_v2);
+        if self.config.incluir_skip_v1 {
+            let mut d1 = self.config.spm_v1.codificar_f32(pool_v1);
+            d1.extend_from_slice(&d2);
+            let n2: f32 = d1.iter().map(|v| v * v).sum();
+            if n2 > 1e-12 {
+                let inv = 1.0 / n2.sqrt();
+                for v in &mut d1 {
+                    *v *= inv;
+                }
+            }
+            d1
+        } else {
+            d2
+        }
+    }
+}
+
+/// Resultado auditable del bucle cortical-hipocampal condicional (`Hook 5`, `v0.7.1`).
+#[derive(Debug, Clone)]
+pub struct ResultadoBucleCortical {
+    pub resultado: ResultadoMultifaceta,
+    pub hubo_refinamiento: bool,
+    pub pasadas: u8,
+    pub confianza_pasada1: f32,
+    pub delta_confianza: f32,
+    pub anomalia_estructural: bool,
+}
+
+impl ResultadoBucleCortical {
+    pub fn explicar(&self) -> String {
+        format!(
+            "bucle_cortical: pasadas={} refinamiento={} conf1={:.4} conf_final={:.4} delta={:+.4} anomalia_geo={} | {}",
+            self.pasadas,
+            self.hubo_refinamiento,
+            self.confianza_pasada1,
+            self.resultado.confianza,
+            self.delta_confianza,
+            self.anomalia_estructural,
+            self.resultado.traza.resumen_texto()
+        )
     }
 }
 

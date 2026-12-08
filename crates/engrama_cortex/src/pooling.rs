@@ -258,9 +258,20 @@ impl PiramideEspacial {
 
     /// Versión directa en `f32` para evitar conversiones `f64 -> f32` en pipelines grandes.
     pub fn codificar_f32(&self, mapa: &MapaActivacion) -> Vec<f32> {
+        self.codificar_f32_modulado(mapa, None)
+    }
+
+    /// Hook 4 (`v0.7.1`): Codificación SPM en `f32` con atención espacial por región
+    /// (`pesos_regiones` de longitud `sum(grid^2)`), preservando exactamente la dimensión de salida.
+    pub fn codificar_f32_modulado(
+        &self,
+        mapa: &MapaActivacion,
+        pesos_regiones: Option<&[f32]>,
+    ) -> Vec<f32> {
         let c = mapa.canales;
         let mut salida = Vec::with_capacity(self.dimension_salida(c));
         let mut acc = vec![0.0f32; c];
+        let mut region_idx = 0usize;
 
         for &grid in &self.niveles {
             for gy in 0..grid {
@@ -298,10 +309,20 @@ impl PiramideEspacial {
                         }
                     }
 
-                    if self.modo == ModoSpm::Promedio && n_celdas > 0 {
-                        let inv = 1.0 / (n_celdas as f32);
+                    let peso_reg = pesos_regiones
+                        .and_then(|w| w.get(region_idx).copied())
+                        .unwrap_or(1.0)
+                        .max(0.0);
+                    region_idx += 1;
+
+                    let escala = if self.modo == ModoSpm::Promedio && n_celdas > 0 {
+                        peso_reg / (n_celdas as f32)
+                    } else {
+                        peso_reg
+                    };
+                    if (escala - 1.0).abs() > 1e-6 {
                         for v in &mut acc {
-                            *v *= inv;
+                            *v *= escala;
                         }
                     }
                     salida.extend_from_slice(&acc);

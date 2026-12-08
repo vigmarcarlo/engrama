@@ -604,6 +604,62 @@ impl CapaV1 {
             stats,
         )
     }
+
+    /// Hook 3 (`v0.7.1`): Modulación *top-down* en inferencia sin mutar `self.utilidades` ni el diccionario base.
+    /// - `ganancia_top_down`: ganancia por canal de salida (`len == c_out`) o por prototipo (`len == n_proto`).
+    /// - `mascara_espacial`: pesos por celda espacial (`len == out_h * out_w`) en `[0, +inf)`.
+    pub fn transformar_modulado(
+        &self,
+        img: &Imagen2D,
+        cfg_parche: &ConfigParche,
+        ganancia_top_down: Option<&[f32]>,
+        mascara_espacial: Option<&[f32]>,
+    ) -> (MapaActivacion, EstadisticasPoda) {
+        let (mut mapa, stats) = self.transformar(img, cfg_parche);
+        if ganancia_top_down.is_none() && mascara_espacial.is_none() {
+            return (mapa, stats);
+        }
+        let c_out = mapa.canales;
+        let n_proto = self.num_prototipos();
+        let n_celdas = mapa.alto * mapa.ancho;
+
+        for celda_idx in 0..n_celdas {
+            let m_esp = mascara_espacial
+                .and_then(|m| m.get(celda_idx).copied())
+                .unwrap_or(1.0)
+                .max(0.0);
+            let base = celda_idx * c_out;
+            if m_esp <= 1e-9 {
+                for ch in 0..c_out {
+                    mapa.datos[base + ch] = 0.0;
+                }
+                continue;
+            }
+            if let Some(g) = ganancia_top_down {
+                if g.len() == c_out {
+                    for ch in 0..c_out {
+                        mapa.datos[base + ch] *= g[ch].max(0.0) * m_esp;
+                    }
+                } else if g.len() == n_proto && c_out == 2 * n_proto {
+                    for p in 0..n_proto {
+                        let gp = g[p].max(0.0) * m_esp;
+                        mapa.datos[base + 2 * p] *= gp;
+                        mapa.datos[base + 2 * p + 1] *= gp;
+                    }
+                } else {
+                    for ch in 0..c_out {
+                        let gc = g.get(ch).copied().unwrap_or(1.0).max(0.0) * m_esp;
+                        mapa.datos[base + ch] *= gc;
+                    }
+                }
+            } else {
+                for ch in 0..c_out {
+                    mapa.datos[base + ch] *= m_esp;
+                }
+            }
+        }
+        (mapa, stats)
+    }
 }
 
 // =============================================================================

@@ -23,7 +23,7 @@ pub use capa_v2::{
 pub use capa_visual::{
     CapaV1, CapaV2, ConfigV1, ConfigV2, MapaActivacion, ModoActivacion,
 };
-pub use cortex::{ConfigCortex, EngramaCortex, ReporteCortex};
+pub use cortex::{ConfigCortex, EngramaCortex, ReporteCortex, ResultadoBucleCortical};
 pub use enrutamiento::{ConfigEnrutamiento, EnrutamientoGeometrico, ResultadoEnrutamiento};
 pub use parche::{BlanqueadorZca, ConfigParche, EstadisticasPoda, Imagen2D, RngLigero};
 pub use pooling::{ModoPooling, ModoSpm, PiramideEspacial, PoolEspacial};

@@ -23,6 +23,7 @@ pub const FLAG_MULTIFACETA: u16 = 1 << 0;
 pub const FLAG_IVF_INDEXADO: u16 = 1 << 1;
 pub const FLAG_INVARIANTES_ACTIVAS: u16 = 1 << 2;
 pub const FLAG_ESQUEMA_CONSOLIDADO: u16 = 1 << 3;
+pub const FLAG_BANCOS_PRECISION: u16 = 1 << 4;
 
 /// Calcula el checksum `CRC32` estándar (IEEE 802.3, polinomio `0xEDB88320`) en Rust `std` puro.
 pub fn crc32_ieee(datos: &[u8]) -> u32 {
@@ -108,6 +109,11 @@ impl<'a> Cursor<'a> {
         Ok(self.read_bytes(1)?[0])
     }
 
+    fn read_u16(&mut self) -> Result<u16, EngramaError> {
+        let b = self.read_bytes(2)?;
+        Ok(u16::from_le_bytes([b[0], b[1]]))
+    }
+
     fn read_u32(&mut self) -> Result<u32, EngramaError> {
         let b = self.read_bytes(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
@@ -190,6 +196,14 @@ pub fn serializar_v3_bytes(motor: &MotorMultifaceta) -> Vec<u8> {
                     push_vec_f32(&mut payload, covarianza);
                     push_vec_f32(&mut payload, precision_cholesky);
                 }
+                PrecisionModal::Compartida {
+                    banco_id,
+                    escala_local,
+                } => {
+                    push_u8(&mut payload, 2);
+                    push_u16(&mut payload, *banco_id);
+                    push_f32(&mut payload, *escala_local);
+                }
             }
         }
 
@@ -199,6 +213,40 @@ pub fn serializar_v3_bytes(motor: &MotorMultifaceta) -> Vec<u8> {
             push_u64(&mut payload, dest);
             push_u8(&mut payload, tipo);
             push_f32(&mut payload, fuerza);
+        }
+    }
+
+    // Bancos compartidos de precisión (v0.7.1)
+    let hay_bancos = !motor.bancos_precision.is_empty();
+    if hay_bancos {
+        push_u32(&mut payload, motor.bancos_precision.len() as u32);
+        for banco in &motor.bancos_precision {
+            match banco {
+                PrecisionModal::Diagonal {
+                    varianza,
+                    inv_varianza,
+                } => {
+                    push_u8(&mut payload, 0);
+                    push_vec_f32(&mut payload, varianza);
+                    push_vec_f32(&mut payload, inv_varianza);
+                }
+                PrecisionModal::CholeskyCompleta {
+                    covarianza,
+                    precision_cholesky,
+                } => {
+                    push_u8(&mut payload, 1);
+                    push_vec_f32(&mut payload, covarianza);
+                    push_vec_f32(&mut payload, precision_cholesky);
+                }
+                PrecisionModal::Compartida {
+                    banco_id,
+                    escala_local,
+                } => {
+                    push_u8(&mut payload, 2);
+                    push_u16(&mut payload, *banco_id);
+                    push_f32(&mut payload, *escala_local);
+                }
+            }
         }
     }
 
@@ -212,6 +260,9 @@ pub fn serializar_v3_bytes(motor: &MotorMultifaceta) -> Vec<u8> {
     }
     if hay_consolidados {
         flags |= FLAG_ESQUEMA_CONSOLIDADO;
+    }
+    if hay_bancos {
+        flags |= FLAG_BANCOS_PRECISION;
     }
 
     let mut out = Vec::with_capacity(HEADER_V3_BYTES + payload.len());
@@ -312,6 +363,14 @@ pub fn deserializar_v3_bytes(bytes: &[u8]) -> Result<(HeaderEngV3, MotorMultifac
                         precision_cholesky,
                     }
                 }
+                2 => {
+                    let banco_id = cur.read_u16()?;
+                    let escala_local = cur.read_f32()?;
+                    PrecisionModal::Compartida {
+                        banco_id,
+                        escala_local,
+                    }
+                }
                 other => {
                     return Err(EngramaError::FormatoInvalido(format!(
                         "tipo de precisión desconocido en .eng v3: {other}"
@@ -347,8 +406,38 @@ pub fn deserializar_v3_bytes(bytes: &[u8]) -> Result<(HeaderEngV3, MotorMultifac
         });
     }
 
+    let mut bancos_precision = Vec::new();
+    if (flags & FLAG_BANCOS_PRECISION) != 0 {
+        let n_bancos = cur.read_u32()? as usize;
+        bancos_precision.reserve(n_bancos);
+        for _ in 0..n_bancos {
+            let tp = cur.read_u8()?;
+            let b = match tp {
+                0 => PrecisionModal::Diagonal {
+                    varianza: cur.read_vec_f32()?,
+                    inv_varianza: cur.read_vec_f32()?,
+                },
+                1 => PrecisionModal::CholeskyCompleta {
+                    covarianza: cur.read_vec_f32()?,
+                    precision_cholesky: cur.read_vec_f32()?,
+                },
+                2 => PrecisionModal::Compartida {
+                    banco_id: cur.read_u16()?,
+                    escala_local: cur.read_f32()?,
+                },
+                other => {
+                    return Err(EngramaError::FormatoInvalido(format!(
+                        "tipo de precisión de banco desconocido: {other}"
+                    )))
+                }
+            };
+            bancos_precision.push(b);
+        }
+    }
+
     let mut motor = MotorMultifaceta::nuevo(config);
     motor.engramas = engramas;
+    motor.bancos_precision = bancos_precision;
     motor.siguiente_id = siguiente_id;
     if (flags & FLAG_IVF_INDEXADO) != 0 || motor.config.usar_ivf {
         motor.reconstruir_ivf();

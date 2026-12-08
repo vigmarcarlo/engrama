@@ -105,6 +105,19 @@ pub fn fusionar_facetas_welford(a: &FacetaModal, b: &FacetaModal, lambda: f32) -
                 inv_varianza: Vec::new(),
             }
         }
+        (
+            PrecisionModal::Compartida {
+                banco_id: ba,
+                escala_local: ea,
+            },
+            PrecisionModal::Compartida {
+                banco_id: bb,
+                escala_local: eb,
+            },
+        ) if ba == bb => PrecisionModal::Compartida {
+            banco_id: *ba,
+            escala_local: (wa * (*ea as f64) + wb * (*eb as f64)) as f32,
+        },
         // Fallback heterogéneo: proyectar ambas a Diagonal
         (pa, pb) => {
             let mut var_ab = vec![0.0f32; d];
@@ -114,12 +127,14 @@ pub fn fusionar_facetas_welford(a: &FacetaModal, b: &FacetaModal, lambda: f32) -
                     PrecisionModal::CholeskyCompleta { covarianza, .. } => {
                         covarianza[idx_tri(i, i)] as f64
                     }
+                    PrecisionModal::Compartida { .. } => 0.0,
                 };
                 let vb_i = match pb {
                     PrecisionModal::Diagonal { varianza, .. } => varianza[i] as f64,
                     PrecisionModal::CholeskyCompleta { covarianza, .. } => {
                         covarianza[idx_tri(i, i)] as f64
                     }
+                    PrecisionModal::Compartida { .. } => 0.0,
                 };
                 let val = wa * va_i + wb * vb_i + factor_diff * diff[i] * diff[i];
                 var_ab[i] = val.max(0.0) as f32;

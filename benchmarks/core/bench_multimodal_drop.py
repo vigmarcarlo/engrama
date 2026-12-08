@@ -121,6 +121,20 @@ def main() -> None:
     print(f"  Acc Caída M0 (zeros)  : {acc_drop0 * 100:.2f}% (retención: {ret_drop0 * 100:.2f}%)")
     print(f"  Acc Caída M1 (zeros)  : {acc_drop1 * 100:.2f}% (retención: {ret_drop1 * 100:.2f}%)")
     print(f"  Latencia inferencia   : {lat_us:.2f} µs / muestra")
+
+    # Comparativa Hook 2 (v0.7.1): ahorro de huella de memoria con PrecisionModal::Compartida (Cholesky 32D)
+    m_sin = MotorMultifaceta(lambda_reg=0.5, umbral_cholesky=128)
+    m_con = MotorMultifaceta(lambda_reg=0.5, umbral_cholesky=128)
+    b0 = m_con.registrar_banco_precision(dim=m0_tr.shape[1], lambda_reg=0.5, es_cholesky=True)
+    b1 = m_con.registrar_banco_precision(dim=m1_tr.shape[1], lambda_reg=0.5, es_cholesky=True)
+    n_muestra_mem = min(200, len(y_tr))
+    for i in range(n_muestra_mem):
+        m_sin.aprender(int(y_tr[i]), [(0, m0_tr[i]), (1, m1_tr[i])])
+        m_con.aprender_con_banco(int(y_tr[i]), [(0, m0_tr[i]), (1, m1_tr[i])], bancos=[b0, b1])
+    mem_sin_kb = m_sin.memoria_precision_bytes / 1024.0
+    mem_con_kb = m_con.memoria_precision_bytes / 1024.0
+    ahorro_mem = (1.0 - mem_con_kb / max(mem_sin_kb, 1e-9)) * 100.0
+    print(f"  Memoria Cholesky (200): {mem_sin_kb:.1f} KB -> {mem_con_kb:.1f} KB (ahorro {ahorro_mem:.2f}% con Banco Compartido)")
     print("=" * 80)
 
     assert min(ret_drop0, ret_drop1) >= 0.90, (
