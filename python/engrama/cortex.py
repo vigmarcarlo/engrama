@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import ctypes
 from dataclasses import dataclass
-from typing import Tuple
+from typing import Optional, Tuple
 
 import numpy as np
 
-from .core import cargar_lib_ffi
+from .core import MotorMultifaceta, cargar_lib_ffi
 
 
 @dataclass
@@ -16,6 +16,15 @@ class ResultadoCortex:
     acc_estandar: float
     acc_tta: float
     dim_feat: int
+
+
+@dataclass
+class ResultadoBucle:
+    clase_id: Optional[int]
+    confianza: float
+    delta_confianza: float
+    hubo_refinamiento: bool
+    es_ood: bool
 
 
 class EngramaCortexV2:
@@ -133,4 +142,37 @@ class EngramaCortexV2:
         if d == 0:
             raise RuntimeError("Error al extraer features de EngramaCortexV2")
         return out
+
+    def inferir_bucle(
+        self,
+        img: np.ndarray,
+        motor: MotorMultifaceta,
+        umbral_refinamiento: float = 0.65,
+        piso_priming: float = 0.25,
+    ) -> ResultadoBucle:
+        x_c = np.ascontiguousarray(img, dtype=np.float32).ravel()
+        out_clase = ctypes.c_int64(-1)
+        out_conf = ctypes.c_float(0.0)
+        out_delta = ctypes.c_float(0.0)
+        out_ref = ctypes.c_uint8(0)
+        out_ood = ctypes.c_uint8(1)
+        ok = self._lib.engrama_cortex_inferir_bucle(
+            self._ptr,
+            motor._ptr,
+            x_c.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            float(umbral_refinamiento),
+            float(piso_priming),
+            ctypes.byref(out_clase),
+            ctypes.byref(out_conf),
+            ctypes.byref(out_delta),
+            ctypes.byref(out_ref),
+            ctypes.byref(out_ood),
+        )
+        return ResultadoBucle(
+            clase_id=int(out_clase.value) if ok and out_clase.value >= 0 else None,
+            confianza=float(out_conf.value),
+            delta_confianza=float(out_delta.value),
+            hubo_refinamiento=bool(out_ref.value),
+            es_ood=bool(out_ood.value),
+        )
 

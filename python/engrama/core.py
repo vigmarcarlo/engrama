@@ -121,6 +121,50 @@ def cargar_lib_ffi() -> ctypes.CDLL:
     lib.engrama_mf_liberar_str.argtypes = [ctypes.c_void_p]
     lib.engrama_mf_liberar_str.restype = None
 
+    lib.engrama_mf_registrar_banco_precision.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_float,
+        ctypes.c_uint8,
+    ]
+    lib.engrama_mf_registrar_banco_precision.restype = ctypes.c_int32
+
+    lib.engrama_mf_aprender_con_banco.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.POINTER(ctypes.c_float),
+    ]
+    lib.engrama_mf_aprender_con_banco.restype = ctypes.c_uint64
+
+    lib.engrama_mf_memoria_precision_bytes.argtypes = [ctypes.c_void_p]
+    lib.engrama_mf_memoria_precision_bytes.restype = ctypes.c_size_t
+
+    lib.engrama_mf_inferir_modulado.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.c_uint32,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.c_float,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.POINTER(ctypes.c_int64),
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.POINTER(ctypes.c_uint64),
+    ]
+    lib.engrama_mf_inferir_modulado.restype = ctypes.c_uint8
+
     # --- Cortex v0.2.0 ---
     lib.engrama_cortex_crear.argtypes = [
         ctypes.c_size_t,
@@ -171,6 +215,20 @@ def cargar_lib_ffi() -> ctypes.CDLL:
         ctypes.POINTER(ctypes.c_float),
     ]
     lib.engrama_cortex_extraer_features.restype = ctypes.c_size_t
+
+    lib.engrama_cortex_inferir_bucle.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.c_float,
+        ctypes.c_float,
+        ctypes.POINTER(ctypes.c_int64),
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.POINTER(ctypes.c_uint8),
+    ]
+    lib.engrama_cortex_inferir_bucle.restype = ctypes.c_uint8
 
     _LIB_CACHE = lib
     return lib
@@ -373,4 +431,103 @@ class MotorMultifaceta:
         if not ptr:
             raise ValueError(f"No se pudo cargar archivo .eng (formato o CRC32 inválido): '{ruta}'")
         return cls(_ptr=ptr)
+
+    def registrar_banco_precision(
+        self, dim: int, lambda_reg: float = 0.25, es_cholesky: bool = True
+    ) -> int:
+        bid = self._lib.engrama_mf_registrar_banco_precision(
+            self._ptr, int(dim), float(lambda_reg), 1 if es_cholesky else 0
+        )
+        if bid < 0:
+            raise RuntimeError("Error al registrar banco de precisión")
+        return int(bid)
+
+    def aprender_con_banco(
+        self,
+        clase_id: int,
+        modalidades: Union[Dict[int, np.ndarray], Sequence[Tuple[int, np.ndarray]]],
+        bancos: Sequence[int],
+        escalas: Optional[Sequence[float]] = None,
+    ) -> int:
+        mod_ids, dims, flat = _empaquetar_modalidades(modalidades)
+        b_arr = np.ascontiguousarray(bancos, dtype=np.int32)
+        e_arr = np.ascontiguousarray(
+            escalas if escalas is not None else [1.0] * mod_ids.size, dtype=np.float32
+        )
+        eid = self._lib.engrama_mf_aprender_con_banco(
+            self._ptr,
+            int(clase_id),
+            mod_ids.size,
+            mod_ids.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+            dims.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+            b_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            e_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            flat.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        )
+        if eid == 0:
+            raise ValueError("Error en aprender_con_banco")
+        return int(eid)
+
+    @property
+    def memoria_precision_bytes(self) -> int:
+        return int(self._lib.engrama_mf_memoria_precision_bytes(self._ptr))
+
+    def inferir_modulado(
+        self,
+        modalidades: Union[Dict[int, np.ndarray], Sequence[Tuple[int, np.ndarray]]],
+        contexto_id: int = 0,
+        ganancia_modal: Optional[Dict[int, float]] = None,
+        temperatura_rbf: float = 1.0,
+        priming_clases: Optional[Dict[int, float]] = None,
+    ) -> ResultadoInferenciaMF:
+        mod_ids, dims, flat = _empaquetar_modalidades(modalidades)
+        g_ids = (
+            np.array(list(ganancia_modal.keys()), dtype=np.uint8)
+            if ganancia_modal
+            else np.empty(0, dtype=np.uint8)
+        )
+        g_vals = (
+            np.array(list(ganancia_modal.values()), dtype=np.float32)
+            if ganancia_modal
+            else np.empty(0, dtype=np.float32)
+        )
+        p_cls = (
+            np.array(list(priming_clases.keys()), dtype=np.uint32)
+            if priming_clases
+            else np.empty(0, dtype=np.uint32)
+        )
+        p_vals = (
+            np.array(list(priming_clases.values()), dtype=np.float32)
+            if priming_clases
+            else np.empty(0, dtype=np.float32)
+        )
+        out_clase = ctypes.c_int64(-1)
+        out_conf = ctypes.c_float(0.0)
+        out_ood = ctypes.c_uint8(1)
+        out_eid = ctypes.c_uint64(0)
+        ok = self._lib.engrama_mf_inferir_modulado(
+            self._ptr,
+            mod_ids.size,
+            mod_ids.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+            dims.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+            flat.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            int(contexto_id),
+            g_ids.size,
+            g_ids.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)) if g_ids.size else None,
+            g_vals.ctypes.data_as(ctypes.POINTER(ctypes.c_float)) if g_vals.size else None,
+            float(temperatura_rbf),
+            p_cls.size,
+            p_cls.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)) if p_cls.size else None,
+            p_vals.ctypes.data_as(ctypes.POINTER(ctypes.c_float)) if p_vals.size else None,
+            ctypes.byref(out_clase),
+            ctypes.byref(out_conf),
+            ctypes.byref(out_ood),
+            ctypes.byref(out_eid),
+        )
+        return ResultadoInferenciaMF(
+            clase_id=int(out_clase.value) if ok and out_clase.value >= 0 else None,
+            confianza=float(out_conf.value),
+            es_ood=bool(out_ood.value),
+            engrama_id=int(out_eid.value) if out_eid.value > 0 else None,
+        )
 

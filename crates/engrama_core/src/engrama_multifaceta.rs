@@ -7,8 +7,10 @@
 //! - Índice IVF ligero en `f32` con poda exacta por desigualdad triangular.
 //! - Trazabilidad causal completa mediante `.explicar()` (`TrazaMultifaceta`).
 
+use std::collections::HashMap;
+
 use crate::invariantes::MotorInvariantes;
-use crate::tipos::{EngramaError, EstadoDecision};
+use crate::tipos::{EngramaError, EstadoDecision, Facetas};
 
 /// Índice en arreglo triangular inferior empaquetado (row-major, $j \le i$).
 #[inline]
@@ -118,6 +120,8 @@ pub(crate) fn calcular_precision_cholesky(cov_tri: &[f32], dim: usize, lambda: f
 /// Estrategia de matriz de precisión adaptativa según dimensionalidad `D`:
 /// - `D <= umbral_cholesky` (defecto 128): Cholesky completa empaquetada $O(D^2)$.
 /// - `D > umbral_cholesky`: Precisión diagonal $O(D)$ para latencia $< 100\,\mu\text{s}$.
+/// - `Compartida`: referencia a un banco de precisión compartido en `MotorMultifaceta`
+///   con factor de escala local (evita duplicar matrices Cholesky por engrama).
 #[derive(Debug, Clone, PartialEq)]
 pub enum PrecisionModal {
     Diagonal {
@@ -131,6 +135,11 @@ pub enum PrecisionModal {
         covarianza: Vec<f32>,
         /// Triangular inferior empaquetada $L = C^{-1}$ tal que $L^T L = (\Sigma_m + \lambda I)^{-1}$.
         precision_cholesky: Vec<f32>,
+    },
+    /// Referencia ligera (6 bytes lógicos) a un banco compartido en `MotorMultifaceta::bancos_precision`.
+    Compartida {
+        banco_id: u16,
+        escala_local: f32,
     },
 }
 
@@ -176,11 +185,31 @@ impl PrecisionModal {
             } => {
                 *precision_cholesky = calcular_precision_cholesky(covarianza, dim, lam);
             }
+            Self::Compartida { .. } => {}
         }
     }
 
     pub fn es_diagonal(&self) -> bool {
         matches!(self, Self::Diagonal { .. })
+    }
+
+    pub fn es_compartida(&self) -> bool {
+        matches!(self, Self::Compartida { .. })
+    }
+
+    /// Huella de memoria en bytes de los buffers heap de esta matriz de precisión.
+    pub fn memoria_bytes(&self) -> usize {
+        match self {
+            Self::Diagonal {
+                varianza,
+                inv_varianza,
+            } => (varianza.len() + inv_varianza.len()) * std::mem::size_of::<f32>(),
+            Self::CholeskyCompleta {
+                covarianza,
+                precision_cholesky,
+            } => (covarianza.len() + precision_cholesky.len()) * std::mem::size_of::<f32>(),
+            Self::Compartida { .. } => 0,
+        }
     }
 }
 
@@ -235,37 +264,81 @@ impl FacetaModal {
     /// Distancia de Mahalanobis al cuadrado: $(x - \mu)^T (\Sigma + \lambda I)^{-1} (x - \mu)$.
     #[inline]
     pub fn distancia_mahalanobis_sq(&self, x: &[f32]) -> f32 {
+        self.distancia_mahalanobis_sq_con_bancos(x, &[], None)
+    }
+
+    /// Distancia de Mahalanobis al cuadrado resolviendo `PrecisionModal::Compartida` en `bancos`
+    /// y aplicando opcionalmente `ganancia_canal` sobre el residual $(x - \mu)$ sin mutar el engrama.
+    #[inline]
+    pub fn distancia_mahalanobis_sq_con_bancos(
+        &self,
+        x: &[f32],
+        bancos: &[PrecisionModal],
+        ganancia_canal: Option<&[f32]>,
+    ) -> f32 {
         let d = self.dim as usize;
         if x.len() != d || d == 0 {
             return f32::INFINITY;
         }
-        match &self.precision {
+        let (prec_eff, escala): (&PrecisionModal, f32) = match &self.precision {
+            PrecisionModal::Compartida {
+                banco_id,
+                escala_local,
+            } => match bancos.get(*banco_id as usize) {
+                Some(b) => (b, escala_local.max(1e-6)),
+                None => return l2_sq_f32(x, &self.centroide) * escala_local.max(1e-6),
+            },
+            otra => (otra, 1.0),
+        };
+        let dist = match prec_eff {
             PrecisionModal::Diagonal { inv_varianza, .. } => {
                 let mut acc = 0.0f32;
-                for ((&xi, &mi), &inv_v) in
-                    x.iter().zip(self.centroide.iter()).zip(inv_varianza.iter())
-                {
-                    let diff = xi - mi;
-                    acc += diff * diff * inv_v;
+                if let Some(g) = ganancia_canal {
+                    for i in 0..d {
+                        let gi = g.get(i).copied().unwrap_or(1.0);
+                        let diff = (x[i] - self.centroide[i]) * gi;
+                        acc += diff * diff * inv_varianza[i];
+                    }
+                } else {
+                    for ((&xi, &mi), &inv_v) in
+                        x.iter().zip(self.centroide.iter()).zip(inv_varianza.iter())
+                    {
+                        let diff = xi - mi;
+                        acc += diff * diff * inv_v;
+                    }
                 }
                 acc.max(0.0)
             }
             PrecisionModal::CholeskyCompleta {
                 precision_cholesky, ..
             } => {
-                // || L * (x - mu) ||_2^2 con L triangular inferior
                 let mut acc = 0.0f32;
-                for i in 0..d {
-                    let row_start = i * (i + 1) / 2;
-                    let mut y_i = 0.0f32;
-                    for j in 0..=i {
-                        y_i += precision_cholesky[row_start + j] * (x[j] - self.centroide[j]);
+                if let Some(g) = ganancia_canal {
+                    for i in 0..d {
+                        let row_start = i * (i + 1) / 2;
+                        let mut y_i = 0.0f32;
+                        for j in 0..=i {
+                            let gj = g.get(j).copied().unwrap_or(1.0);
+                            y_i += precision_cholesky[row_start + j]
+                                * ((x[j] - self.centroide[j]) * gj);
+                        }
+                        acc += y_i * y_i;
                     }
-                    acc += y_i * y_i;
+                } else {
+                    for i in 0..d {
+                        let row_start = i * (i + 1) / 2;
+                        let mut y_i = 0.0f32;
+                        for j in 0..=i {
+                            y_i += precision_cholesky[row_start + j] * (x[j] - self.centroide[j]);
+                        }
+                        acc += y_i * y_i;
+                    }
                 }
                 acc.max(0.0)
             }
-        }
+            PrecisionModal::Compartida { .. } => l2_sq_f32(x, &self.centroide),
+        };
+        dist * escala
     }
 
     /// Distancia de Mahalanobis al cuadrado normalizada por dimensión: $\tilde{d}_m^2 = d_M^2 / D$.
@@ -273,6 +346,17 @@ impl FacetaModal {
     pub fn distancia_mahalanobis_norm_sq(&self, x: &[f32]) -> f32 {
         let d = self.dim.max(1) as f32;
         self.distancia_mahalanobis_sq(x) / d
+    }
+
+    #[inline]
+    pub fn distancia_mahalanobis_norm_sq_con_bancos(
+        &self,
+        x: &[f32],
+        bancos: &[PrecisionModal],
+        ganancia_canal: Option<&[f32]>,
+    ) -> f32 {
+        let d = self.dim.max(1) as f32;
+        self.distancia_mahalanobis_sq_con_bancos(x, bancos, ganancia_canal) / d
     }
 
     /// Actualización online exacta (Welford) al incorporar una muestra adicional en esta faceta.
@@ -313,6 +397,7 @@ impl FacetaModal {
                     }
                 }
             }
+            PrecisionModal::Compartida { .. } => {}
         }
         self.n_muestras += 1;
         self.activaciones += 1;
@@ -344,6 +429,34 @@ impl EngramaMultifaceta {
     }
 }
 
+/// Señal modulatoria contextual (`engrama_core v0.7.1`) separada de la estructura base invariante.
+/// Permite cambiar de perspectiva, enfocar modalidades/canales y aplicar *priming* sin mutar
+/// centroides ni duplicar trazos en memoria.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SenalModulatoria {
+    pub contexto_id: u32,
+    /// Ganancias multiplicativas por modalidad `(modalidad_id, ganancia >= 0.0)`.
+    pub ganancia_modal: Vec<(u8, f32)>,
+    /// Ganancias por canal dentro de una modalidad `(modalidad_id, Vec<f32>)`.
+    pub ganancia_canal: Vec<(u8, Vec<f32>)>,
+    /// Temperatura del kernel RBF (> 0.0; `1.0` por defecto).
+    pub temperatura_rbf: f32,
+    /// *Priming* contextual sobre clases candidatas `(clase_id, sesgo_positivo_o_negativo)`.
+    pub priming_clases: Vec<(u32, f32)>,
+}
+
+impl Default for SenalModulatoria {
+    fn default() -> Self {
+        Self {
+            contexto_id: 0,
+            ganancia_modal: Vec::new(),
+            ganancia_canal: Vec::new(),
+            temperatura_rbf: 1.0,
+            priming_clases: Vec::new(),
+        }
+    }
+}
+
 /// Traza causal completa devuelta por `.explicar()` para auditoría y detección OOD.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrazaMultifaceta {
@@ -354,6 +467,10 @@ pub struct TrazaMultifaceta {
     pub veto_ontologico: Option<String>,
     pub engrama_ganador_id: Option<u64>,
     pub es_esquema_consolidado: bool,
+    /// Identificador de contexto modulatorio activo (`None` si inferencia base).
+    pub contexto_id: Option<u32>,
+    /// Contribución aditiva de propagación asociativa de 1 salto en `vecinos_grafo`.
+    pub contribucion_grafo: f32,
     /// Pesos de atención dinámica efectivos `(modalidad_id, alpha_m)`.
     pub pesos_alfa_efectivos: Vec<(u8, f32)>,
     /// Modalidades ausentes, nulas (`zeros`) o con valores no finitos.
@@ -374,6 +491,12 @@ impl TrazaMultifaceta {
             self.engrama_ganador_id,
             self.es_esquema_consolidado
         );
+        if let Some(ctx) = self.contexto_id {
+            s.push_str(&format!(" ctx={ctx}"));
+        }
+        if self.contribucion_grafo.abs() > 1e-6 {
+            s.push_str(&format!(" grafo={:+.4}", self.contribucion_grafo));
+        }
         if let Some(ref v) = self.veto_ontologico {
             s.push_str(&format!(" veto=\"{v}\""));
         }
@@ -450,10 +573,12 @@ pub(crate) struct CeldaIvfMf {
     pub(crate) dist_miembros: Vec<f32>,
 }
 
-/// Motor principal de `engrama_core v0.7.0` con memoria multifaceta, IVF, consolidación e invariantes.
+/// Motor principal de `engrama_core v0.7.1` con memoria multifaceta, bancos de precisión compartidos,
+/// modulación contextual, IVF, consolidación e invariantes ontológicas.
 pub struct MotorMultifaceta {
     pub config: ConfigMultifaceta,
     pub(crate) engramas: Vec<EngramaMultifaceta>,
+    pub(crate) bancos_precision: Vec<PrecisionModal>,
     pub(crate) siguiente_id: u64,
     pub(crate) ivf_celdas: Vec<CeldaIvfMf>,
     pub invariantes: MotorInvariantes,
@@ -464,6 +589,7 @@ impl std::fmt::Debug for MotorMultifaceta {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MotorMultifaceta")
             .field("num_engramas", &self.engramas.len())
+            .field("num_bancos_precision", &self.bancos_precision.len())
             .field("num_celdas_ivf", &self.ivf_celdas.len())
             .field("num_invariantes", &self.invariantes.len())
             .field("config", &self.config)
@@ -476,11 +602,106 @@ impl MotorMultifaceta {
         Self {
             config,
             engramas: Vec::new(),
+            bancos_precision: Vec::new(),
             siguiente_id: 1,
             ivf_celdas: Vec::new(),
             invariantes: MotorInvariantes::nuevo(),
             ultima_traza: None,
         }
+    }
+
+    /// Registra una matriz/vector de precisión en el banco compartido y retorna su `banco_id`.
+    /// Permite que múltiples engramas usen `PrecisionModal::Compartida` sin duplicar Cholesky.
+    pub fn registrar_banco_precision(&mut self, precision: PrecisionModal) -> u16 {
+        let id = self.bancos_precision.len() as u16;
+        self.bancos_precision.push(precision);
+        id
+    }
+
+    pub fn bancos_precision(&self) -> &[PrecisionModal] {
+        &self.bancos_precision
+    }
+
+    /// Huella total en bytes de las matrices de precisión (engramas + bancos compartidos).
+    pub fn memoria_precision_bytes(&self) -> usize {
+        let de_engramas: usize = self
+            .engramas
+            .iter()
+            .flat_map(|e| e.facetas.iter())
+            .map(|f| f.precision.memoria_bytes())
+            .sum();
+        let de_bancos: usize = self
+            .bancos_precision
+            .iter()
+            .map(|b| b.memoria_bytes())
+            .sum();
+        de_engramas + de_bancos
+    }
+
+    /// Aprende un engrama multimodal asignando un banco de precisión compartido (`PrecisionModal::Compartida`)
+    /// a las modalidades indicadas en `bancos: &[(modalidad_id, banco_id, escala_local)]`.
+    pub fn aprender_con_banco(
+        &mut self,
+        clase_id: u32,
+        modalidades: &[(u8, &[f32])],
+        bancos: &[(u8, u16, f32)],
+    ) -> Result<u64, EngramaError> {
+        if modalidades.is_empty() {
+            return Err(EngramaError::EjemplosVacios);
+        }
+        let mut facetas = Vec::with_capacity(modalidades.len());
+        for &(mod_id, vec_m) in modalidades {
+            if vec_m.is_empty() {
+                return Err(EngramaError::DimensionIncompatible {
+                    esperada: 1,
+                    recibida: 0,
+                });
+            }
+            for &v in vec_m {
+                if !v.is_finite() {
+                    return Err(EngramaError::ValorNoFinito(format!(
+                        "faceta modalidad {mod_id}"
+                    )));
+                }
+            }
+            let precision = if let Some(&(_, banco_id, escala_local)) =
+                bancos.iter().find(|&&(m, _, _)| m == mod_id)
+            {
+                PrecisionModal::Compartida {
+                    banco_id,
+                    escala_local: escala_local.max(1e-6),
+                }
+            } else {
+                PrecisionModal::nueva_inicial(
+                    vec_m.len(),
+                    self.config.lambda_reg,
+                    self.config.umbral_cholesky,
+                )
+            };
+            facetas.push(FacetaModal {
+                modalidad_id: mod_id,
+                dim: vec_m.len() as u32,
+                centroide: vec_m.to_vec(),
+                precision,
+                peso_base: 1.0,
+                n_muestras: 1,
+                activaciones: 1,
+            });
+        }
+        let id = self.siguiente_id;
+        self.siguiente_id += 1;
+        let idx = self.engramas.len();
+        self.engramas.push(EngramaMultifaceta {
+            id,
+            clase_id,
+            facetas,
+            vecinos_grafo: Vec::new(),
+            es_esquema_consolidado: false,
+        });
+        if self.config.usar_ivf {
+            self.insertar_en_ivf(idx);
+        }
+        Ok(id)
     }
 
     pub fn num_engramas(&self) -> usize {
@@ -620,9 +841,23 @@ impl MotorMultifaceta {
         }
     }
 
-    /// Inferencia multimodal con atención contextual dinámica $\alpha_m(c)$ y trazabilidad `.explicar()`.
+    /// Inferencia multimodal base (delega en `inferir_modulado` sin modulación ni facetas extra).
     pub fn inferir(&mut self, modalidades: &[(u8, &[f32])]) -> ResultadoMultifaceta {
-        let res = self.inferir_inmutable(modalidades);
+        self.inferir_modulado(modalidades, None, None)
+    }
+
+    /// Inferencia modulada (`engrama_core v0.7.1`):
+    /// 1. Evalúa `self.invariantes` en cortocircuito antes de puntuar (veto ontológico inmediato).
+    /// 2. Aplica `ganancia_modal`, `ganancia_canal` y `temperatura_rbf` sin mutar la memoria base.
+    /// 3. Ejecuta 1 salto de propagación asociativa en `vecinos_grafo` y aplica `priming_clases`.
+    /// 4. Registra la traza causal completa en `self.ultima_traza` (`.explicar()`).
+    pub fn inferir_modulado(
+        &mut self,
+        modalidades: &[(u8, &[f32])],
+        facetas_inv: Option<&Facetas>,
+        modulacion: Option<&SenalModulatoria>,
+    ) -> ResultadoMultifaceta {
+        let res = self.inferir_modulado_inmutable(modalidades, facetas_inv, modulacion);
         if let Some(gid) = res.engrama_id {
             if let Some(eng) = self.engramas.iter_mut().find(|e| e.id == gid) {
                 for f in &mut eng.facetas {
@@ -634,8 +869,69 @@ impl MotorMultifaceta {
         res
     }
 
-    /// Inferencia inmutable (sin mutar estado interno; apta para benchmarks paralelos).
+    /// Inferencia inmutable base (sin mutar estado interno; apta para benchmarks paralelos).
     pub fn inferir_inmutable(&self, modalidades: &[(u8, &[f32])]) -> ResultadoMultifaceta {
+        self.inferir_modulado_inmutable(modalidades, None, None)
+    }
+
+    /// Inferencia modulada inmutable (evaluación completa de invariantes, ganancias, 1 salto de grafo y priming).
+    pub fn inferir_modulado_inmutable(
+        &self,
+        modalidades: &[(u8, &[f32])],
+        facetas_inv: Option<&Facetas>,
+        modulacion: Option<&SenalModulatoria>,
+    ) -> ResultadoMultifaceta {
+        let ctx_id = modulacion.map(|m| m.contexto_id);
+
+        // 0. Evaluación de invariantes ontológicas en cortocircuito ANTES de puntuar
+        if !self.invariantes.is_empty() {
+            let ctx_str = ctx_id.map(|c| c.to_string());
+            let facetas_auto;
+            let facetas_ref: &Facetas = if let Some(f) = facetas_inv {
+                f
+            } else {
+                let vals_f64: Vec<f64> = modalidades
+                    .first()
+                    .map(|&(_, v0)| {
+                        v0.iter()
+                            .copied()
+                            .filter(|v| v.is_finite())
+                            .map(|v| v as f64)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                facetas_auto = Facetas::desde_slice(&vals_f64).unwrap_or_default();
+                &facetas_auto
+            };
+            let val = self.invariantes.validar(facetas_ref, ctx_str.as_deref());
+            if !val.valido {
+                let regla = val
+                    .invariante_violada
+                    .unwrap_or_else(|| "invariante_desconocida".to_string());
+                let traza = TrazaMultifaceta {
+                    estado: EstadoDecision::VetoOntologico,
+                    clase_predicha: None,
+                    confianza_global: 0.0,
+                    es_ood: true,
+                    veto_ontologico: Some(regla),
+                    engrama_ganador_id: None,
+                    es_esquema_consolidado: false,
+                    contexto_id: ctx_id,
+                    contribucion_grafo: 0.0,
+                    pesos_alfa_efectivos: Vec::new(),
+                    modalidades_ausentes: Vec::new(),
+                    distancias_por_faceta: Vec::new(),
+                };
+                return ResultadoMultifaceta {
+                    clase_id: None,
+                    confianza: 0.0,
+                    es_ood: true,
+                    engrama_id: None,
+                    traza,
+                };
+            }
+        }
+
         // 1. Detectar modalidades válidas vs caídas (zeros / NaN / vacías)
         let mut activas: Vec<(u8, &[f32])> = Vec::with_capacity(modalidades.len());
         let mut ausentes: Vec<u8> = Vec::new();
@@ -659,6 +955,8 @@ impl MotorMultifaceta {
                 veto_ontologico: None,
                 engrama_ganador_id: None,
                 es_esquema_consolidado: false,
+                contexto_id: ctx_id,
+                contribucion_grafo: 0.0,
                 pesos_alfa_efectivos: Vec::new(),
                 modalidades_ausentes: ausentes,
                 distancias_por_faceta: Vec::new(),
@@ -672,16 +970,21 @@ impl MotorMultifaceta {
             };
         }
 
-        // 2. Seleccionar candidatos (IVF con poda por desigualdad triangular si aplica, o escaneo completo)
-        let candidatos = self.seleccionar_candidatos(&activas);
+        // 2. Seleccionar candidatos (si hay modulación modal/canal o grafo activo, evaluar todos si IVF puede podar)
+        let candidatos = if modulacion.is_some() {
+            (0..self.engramas.len()).collect()
+        } else {
+            self.seleccionar_candidatos(&activas)
+        };
 
-        // 3. Evaluar cada candidato con atención contextual dinámica O(M)
-        let mut mejor_score = -1.0f32;
-        let mut mejor_eng_idx: Option<usize> = None;
-        let mut mejor_alfas: Vec<(u8, f32)> = Vec::new();
-        let mut mejor_dists: Vec<(u8, f32)> = Vec::new();
+        let temp_rbf = modulacion
+            .map(|m| m.temperatura_rbf.max(1e-4))
+            .unwrap_or(1.0);
 
-        let mut buf_conf: Vec<(u8, f32, f32, f32)> = Vec::with_capacity(activas.len()); // (mod_id, conf_m, peso_base, d_norm_sq)
+        // 3. Evaluar cada candidato con atención contextual dinámica O(M) + ganancias modales/canal
+        let mut evals: Vec<(usize, f32, Vec<(u8, f32)>, Vec<(u8, f32)>)> =
+            Vec::with_capacity(candidatos.len());
+        let mut buf_conf: Vec<(u8, f32, f32, f32)> = Vec::with_capacity(activas.len());
 
         for &idx in &candidatos {
             let eng = &self.engramas[idx];
@@ -691,11 +994,33 @@ impl MotorMultifaceta {
             for &(mod_id, vec_m) in &activas {
                 if let Some(faceta) = eng.faceta(mod_id) {
                     if faceta.dim as usize == vec_m.len() {
-                        let d_norm_sq = faceta.distancia_mahalanobis_norm_sq(vec_m);
-                        let conf_m = (-0.5 * d_norm_sq).exp();
-                        let w = conf_m * faceta.peso_base;
+                        let g_modal = modulacion
+                            .and_then(|m| {
+                                m.ganancia_modal
+                                    .iter()
+                                    .find(|&&(id, _)| id == mod_id)
+                                    .map(|&(_, g)| g.max(0.0))
+                            })
+                            .unwrap_or(1.0);
+                        if g_modal <= 1e-9 {
+                            continue;
+                        }
+                        let g_canal: Option<&[f32]> = modulacion.and_then(|m| {
+                            m.ganancia_canal
+                                .iter()
+                                .find(|&&(id, _)| id == mod_id)
+                                .map(|(_, v)| v.as_slice())
+                        });
+                        let d_norm_sq = faceta.distancia_mahalanobis_norm_sq_con_bancos(
+                            vec_m,
+                            &self.bancos_precision,
+                            g_canal,
+                        );
+                        let conf_m = (-0.5 * d_norm_sq / temp_rbf).exp();
+                        let peso_eff = faceta.peso_base * g_modal;
+                        let w = conf_m * peso_eff;
                         denom += w;
-                        buf_conf.push((mod_id, conf_m, faceta.peso_base, d_norm_sq));
+                        buf_conf.push((mod_id, conf_m, peso_eff, d_norm_sq));
                     }
                 }
             }
@@ -706,74 +1031,114 @@ impl MotorMultifaceta {
 
             let inv_denom = 1.0 / denom;
             let mut score = 0.0f32;
-            for &(_, conf_m, peso_base, _) in &buf_conf {
-                let alfa_m = (conf_m * peso_base) * inv_denom;
+            let mut alfas = Vec::with_capacity(buf_conf.len());
+            let mut dists = Vec::with_capacity(buf_conf.len());
+            for &(mod_id, conf_m, peso_eff, d_norm_sq) in &buf_conf {
+                let alfa_m = (conf_m * peso_eff) * inv_denom;
                 score += alfa_m * conf_m;
+                alfas.push((mod_id, alfa_m));
+                dists.push((mod_id, d_norm_sq));
             }
+            evals.push((idx, score, alfas, dists));
+        }
 
-            if score > mejor_score {
-                mejor_score = score;
-                mejor_eng_idx = Some(idx);
-                mejor_alfas.clear();
-                mejor_dists.clear();
-                for &(mod_id, conf_m, peso_base, d_norm_sq) in &buf_conf {
-                    mejor_alfas.push((mod_id, (conf_m * peso_base) * inv_denom));
-                    mejor_dists.push((mod_id, d_norm_sq));
+        if evals.is_empty() {
+            let traza = TrazaMultifaceta {
+                estado: EstadoDecision::Abstencion,
+                clase_predicha: None,
+                confianza_global: 0.0,
+                es_ood: true,
+                veto_ontologico: None,
+                engrama_ganador_id: None,
+                es_esquema_consolidado: false,
+                contexto_id: ctx_id,
+                contribucion_grafo: 0.0,
+                pesos_alfa_efectivos: Vec::new(),
+                modalidades_ausentes: ausentes,
+                distancias_por_faceta: Vec::new(),
+            };
+            return ResultadoMultifaceta {
+                clase_id: None,
+                confianza: 0.0,
+                es_ood: true,
+                engrama_id: None,
+                traza,
+            };
+        }
+
+        // 4. Propagación asociativa de 1 salto sobre `vecinos_grafo` desde los top-K engramas activos
+        let mut bonus_grafo: HashMap<u64, f32> = HashMap::new();
+        let hay_aristas = evals
+            .iter()
+            .any(|(idx, _, _, _)| !self.engramas[*idx].vecinos_grafo.is_empty());
+        if hay_aristas {
+            let mut orden_top: Vec<usize> = (0..evals.len()).collect();
+            orden_top.sort_by(|&a, &b| evals[b].1.total_cmp(&evals[a].1));
+            for &pos in orden_top.iter().take(4) {
+                let (idx_u, score_u, _, _) = &evals[pos];
+                if *score_u <= 0.1 {
+                    break;
+                }
+                for &(dest_id, _tipo, fuerza) in &self.engramas[*idx_u].vecinos_grafo {
+                    let delta = 0.35 * (*score_u) * fuerza.clamp(0.0, 1.0);
+                    *bonus_grafo.entry(dest_id).or_insert(0.0) += delta;
                 }
             }
         }
 
-        match mejor_eng_idx {
-            Some(idx) => {
-                let ganador = &self.engramas[idx];
-                let confianza = mejor_score.clamp(0.0, 1.0);
-                let es_ood = confianza < self.config.umbral_ood;
-                let estado = if es_ood {
-                    EstadoDecision::Abstencion
-                } else {
-                    EstadoDecision::ResonanciaRbf
-                };
-                let traza = TrazaMultifaceta {
-                    estado,
-                    clase_predicha: Some(ganador.clase_id),
-                    confianza_global: confianza,
-                    es_ood,
-                    veto_ontologico: None,
-                    engrama_ganador_id: Some(ganador.id),
-                    es_esquema_consolidado: ganador.es_esquema_consolidado,
-                    pesos_alfa_efectivos: mejor_alfas,
-                    modalidades_ausentes: ausentes,
-                    distancias_por_faceta: mejor_dists,
-                };
-                ResultadoMultifaceta {
-                    clase_id: Some(ganador.clase_id),
-                    confianza,
-                    es_ood,
-                    engrama_id: Some(ganador.id),
-                    traza,
-                }
+        // 5. Combinar score base + 1 salto de grafo + priming_clases y elegir ganador
+        let mut mejor_pos = 0usize;
+        let mut mejor_score_final = f32::NEG_INFINITY;
+        let mut mejor_bonus_grafo = 0.0f32;
+
+        for (pos, (idx, score_base, _, _)) in evals.iter().enumerate() {
+            let eng = &self.engramas[*idx];
+            let b_grafo = bonus_grafo.get(&eng.id).copied().unwrap_or(0.0);
+            let priming = modulacion
+                .and_then(|m| {
+                    m.priming_clases
+                        .iter()
+                        .find(|&&(cid, _)| cid == eng.clase_id)
+                        .map(|&(_, p)| p)
+                })
+                .unwrap_or(0.0);
+            let score_final = (*score_base + b_grafo + priming).clamp(0.0, 1.0);
+            if score_final > mejor_score_final {
+                mejor_score_final = score_final;
+                mejor_pos = pos;
+                mejor_bonus_grafo = b_grafo;
             }
-            None => {
-                let traza = TrazaMultifaceta {
-                    estado: EstadoDecision::Abstencion,
-                    clase_predicha: None,
-                    confianza_global: 0.0,
-                    es_ood: true,
-                    veto_ontologico: None,
-                    engrama_ganador_id: None,
-                    es_esquema_consolidado: false,
-                    pesos_alfa_efectivos: Vec::new(),
-                    modalidades_ausentes: ausentes,
-                    distancias_por_faceta: Vec::new(),
-                };
-                ResultadoMultifaceta {
-                    clase_id: None,
-                    confianza: 0.0,
-                    es_ood: true,
-                    engrama_id: None,
-                    traza,
-                }
-            }
+        }
+
+        let (idx_gan, _base, mejor_alfas, mejor_dists) = evals.swap_remove(mejor_pos);
+        let ganador = &self.engramas[idx_gan];
+        let confianza = mejor_score_final.clamp(0.0, 1.0);
+        let es_ood = confianza < self.config.umbral_ood;
+        let estado = if es_ood {
+            EstadoDecision::Abstencion
+        } else {
+            EstadoDecision::ResonanciaRbf
+        };
+        let traza = TrazaMultifaceta {
+            estado,
+            clase_predicha: Some(ganador.clase_id),
+            confianza_global: confianza,
+            es_ood,
+            veto_ontologico: None,
+            engrama_ganador_id: Some(ganador.id),
+            es_esquema_consolidado: ganador.es_esquema_consolidado,
+            contexto_id: ctx_id,
+            contribucion_grafo: mejor_bonus_grafo,
+            pesos_alfa_efectivos: mejor_alfas,
+            modalidades_ausentes: ausentes,
+            distancias_por_faceta: mejor_dists,
+        };
+        ResultadoMultifaceta {
+            clase_id: Some(ganador.clase_id),
+            confianza,
+            es_ood,
+            engrama_id: Some(ganador.id),
+            traza,
         }
     }
 

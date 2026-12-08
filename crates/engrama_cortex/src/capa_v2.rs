@@ -393,6 +393,16 @@ impl CapaV2Dispersa {
     /// proyección dispersa columna-mayor y polaridad dual.
     pub fn transformar(&self, mapa_v1: &MapaActivacion) -> (MapaActivacion, EstadisticasV2) {
         let sp = MapaDisperso::desde_kwta(mapa_v1, self.config.k_wta);
+        self.proyectar_modulado(&sp, None)
+    }
+
+    /// Hook 3 (`v0.7.1`): Proyecta un `MapaDisperso` CSR modulando únicamente sus entradas no nulas
+    /// mediante `ganancia_canales_v1` (O(nnz), sin asignaciones densas ni mutar centroides).
+    pub fn proyectar_modulado(
+        &self,
+        sp: &MapaDisperso,
+        ganancia_canales_v1: Option<&[f32]>,
+    ) -> (MapaActivacion, EstadisticasV2) {
         let p2 = self.config.tamano_p2;
         let d = self.config.dilatacion.max(1);
         let span = (p2 - 1) * d + 1;
@@ -420,6 +430,7 @@ impl CapaV2Dispersa {
         let m = self.m_centroides;
         let tau = self.config.tau_activacion;
         let dual = self.config.polaridad_dual;
+        let c1 = sp.canales;
 
         let mut datos = vec![0.0f32; out_h * out_w * c_out];
         let mut buf_parche: Vec<(u32, f32)> = Vec::with_capacity(p2 * p2 * self.config.k_wta);
@@ -432,15 +443,40 @@ impl CapaV2Dispersa {
             for ox in 0..out_w {
                 let x0 = ox * paso;
                 parches_totales += 1;
-                if !self.extraer_superparche(&sp, y0, x0, &mut buf_parche) {
+
+                // Extracción dispersa con modulación inline sobre entradas no nulas
+                buf_parche.clear();
+                let mut norm_sq = 0.0f32;
+                for dy in 0..p2 {
+                    let y = y0 + dy * d;
+                    for dx in 0..p2 {
+                        let x = x0 + dx * d;
+                        let slot_base = ((dy * p2 + dx) * c1) as u32;
+                        for &(ch, val) in sp.celda(y, x) {
+                            let v_mod = if let Some(g) = ganancia_canales_v1 {
+                                val * g.get(ch as usize).copied().unwrap_or(1.0).max(0.0)
+                            } else {
+                                val
+                            };
+                            if v_mod > 0.0 {
+                                buf_parche.push((slot_base + ch as u32, v_mod));
+                                norm_sq += v_mod * v_mod;
+                            }
+                        }
+                    }
+                }
+                let norm = norm_sq.sqrt();
+                if norm < self.config.tau_fondo || buf_parche.is_empty() {
                     parches_podados += 1;
                     continue;
                 }
+                let inv = 1.0 / norm;
                 z.fill(0.0);
                 for &(feat, val) in &buf_parche {
+                    let vn = val * inv;
                     let fila = &self.pesos_col[(feat as usize) * m..(feat as usize + 1) * m];
                     for c_idx in 0..m {
-                        z[c_idx] += val * fila[c_idx];
+                        z[c_idx] += vn * fila[c_idx];
                     }
                 }
                 let base = (oy * out_w + ox) * c_out;

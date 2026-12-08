@@ -243,4 +243,38 @@ impl EnrutamientoGeometrico {
         }
         out
     }
+
+    /// Hook 4 (`v0.7.1`): Genera ganancias *top-down* en `[piso, 1.0]` dirigidas a los canales
+    /// característicos de `clases_objetivo` usando `self.especificidad`.
+    pub fn generar_priming_canales(&self, clases_objetivo: &[usize], piso: f32) -> Vec<f32> {
+        let piso_c = piso.clamp(0.0, 1.0);
+        if self.num_canales == 0 || clases_objetivo.is_empty() {
+            return vec![1.0; self.num_canales];
+        }
+        let mut puntajes = vec![0.0f32; self.num_canales];
+        let mut max_p = 0.0f32;
+        for ch in 0..self.num_canales {
+            let mut best = 0.0f32;
+            for &c in clases_objetivo {
+                if c < self.num_clases {
+                    let e = self.especificidad[c * self.num_canales + ch];
+                    if e > best {
+                        best = e;
+                    }
+                }
+            }
+            puntajes[ch] = best;
+            if best > max_p {
+                max_p = best;
+            }
+        }
+        if max_p <= 1e-9 {
+            return vec![1.0; self.num_canales];
+        }
+        let inv = 1.0 / max_p;
+        puntajes
+            .into_iter()
+            .map(|p| piso_c + (1.0 - piso_c) * (p * inv))
+            .collect()
+    }
 }

@@ -8,7 +8,7 @@ use std::os::raw::c_char;
 use std::slice;
 use std::thread;
 
-use engrama_core::{ConfigMultifaceta, MotorMultifaceta};
+use engrama_core::{ConfigMultifaceta, MotorMultifaceta, PrecisionModal, SenalModulatoria};
 use engrama_cortex::parche::muestrear_parches;
 use engrama_cortex::{
     BlanqueadorZca, CabezaResidual, CapaV1, CapaV2Dispersa, ConfigCabezaResidual,
@@ -305,6 +305,171 @@ pub unsafe extern "C" fn engrama_mf_liberar_str(s: *mut c_char) {
     if !s.is_null() {
         drop(CString::from_raw(s));
     }
+}
+
+/// Hook 2 (`v0.7.1`): Registra un banco compartido de precisión (`Diagonal` o `CholeskyCompleta`)
+/// y retorna su `banco_id` (`>= 0`), o `-1` en caso de error.
+#[no_mangle]
+pub unsafe extern "C" fn engrama_mf_registrar_banco_precision(
+    ptr: *mut MotorMultifaceta,
+    dim: u32,
+    lambda_reg: f32,
+    es_cholesky: u8,
+) -> i32 {
+    if ptr.is_null() || dim == 0 {
+        return -1;
+    }
+    let motor = &mut *ptr;
+    let umbral = if es_cholesky != 0 {
+        dim as usize
+    } else {
+        0usize
+    };
+    let prec = PrecisionModal::nueva_inicial(dim as usize, lambda_reg, umbral);
+    motor.registrar_banco_precision(prec) as i32
+}
+
+/// Aprende un engrama multimodal referenciando bancos de precisión compartidos (`banco_id >= 0`).
+#[no_mangle]
+pub unsafe extern "C" fn engrama_mf_aprender_con_banco(
+    ptr: *mut MotorMultifaceta,
+    clase_id: u32,
+    n_mods: usize,
+    mod_ids: *const u8,
+    dims: *const u32,
+    banco_ids: *const i32,
+    escalas: *const f32,
+    datos_flat: *const f32,
+) -> u64 {
+    if ptr.is_null()
+        || n_mods == 0
+        || mod_ids.is_null()
+        || dims.is_null()
+        || banco_ids.is_null()
+        || escalas.is_null()
+        || datos_flat.is_null()
+    {
+        return 0;
+    }
+    let motor = &mut *ptr;
+    let ids = slice::from_raw_parts(mod_ids, n_mods);
+    let ds = slice::from_raw_parts(dims, n_mods);
+    let bids = slice::from_raw_parts(banco_ids, n_mods);
+    let escs = slice::from_raw_parts(escalas, n_mods);
+    let total_floats: usize = ds.iter().map(|&d| d as usize).sum();
+    let flat = slice::from_raw_parts(datos_flat, total_floats);
+
+    let mut mods: Vec<(u8, &[f32])> = Vec::with_capacity(n_mods);
+    let mut bancos: Vec<(u8, u16, f32)> = Vec::new();
+    let mut off = 0usize;
+    for i in 0..n_mods {
+        let d = ds[i] as usize;
+        mods.push((ids[i], &flat[off..off + d]));
+        if bids[i] >= 0 {
+            bancos.push((ids[i], bids[i] as u16, escs[i]));
+        }
+        off += d;
+    }
+    motor
+        .aprender_con_banco(clase_id, &mods, &bancos)
+        .unwrap_or(0)
+}
+
+/// Devuelve la huella total en bytes de las matrices de precisión en memoria.
+#[no_mangle]
+pub unsafe extern "C" fn engrama_mf_memoria_precision_bytes(
+    ptr: *const MotorMultifaceta,
+) -> usize {
+    if ptr.is_null() {
+        0
+    } else {
+        (*ptr).memoria_precision_bytes()
+    }
+}
+
+/// Hook 1 (`v0.7.1`): Inferencia modulada *zero-copy* con `SenalModulatoria`
+/// (invariantes en cortocircuito, ganancias modales, temperatura RBF, 1 salto de grafo y priming).
+#[no_mangle]
+pub unsafe extern "C" fn engrama_mf_inferir_modulado(
+    ptr: *mut MotorMultifaceta,
+    n_mods: usize,
+    mod_ids: *const u8,
+    dims: *const u32,
+    datos_flat: *const f32,
+    contexto_id: u32,
+    n_gan_modal: usize,
+    gan_mod_ids: *const u8,
+    gan_mod_vals: *const f32,
+    temperatura_rbf: f32,
+    n_priming: usize,
+    prim_clases: *const u32,
+    prim_vals: *const f32,
+    out_clase: *mut i64,
+    out_confianza: *mut f32,
+    out_es_ood: *mut u8,
+    out_engrama_id: *mut u64,
+) -> u8 {
+    if ptr.is_null() || n_mods == 0 || mod_ids.is_null() || dims.is_null() || datos_flat.is_null() {
+        return 0;
+    }
+    let motor = &mut *ptr;
+    let ids = slice::from_raw_parts(mod_ids, n_mods);
+    let ds = slice::from_raw_parts(dims, n_mods);
+    let total_floats: usize = ds.iter().map(|&d| d as usize).sum();
+    let flat = slice::from_raw_parts(datos_flat, total_floats);
+
+    let mut mods: Vec<(u8, &[f32])> = Vec::with_capacity(n_mods);
+    let mut off = 0usize;
+    for i in 0..n_mods {
+        let d = ds[i] as usize;
+        mods.push((ids[i], &flat[off..off + d]));
+        off += d;
+    }
+
+    let mut ganancia_modal = Vec::new();
+    if n_gan_modal > 0 && !gan_mod_ids.is_null() && !gan_mod_vals.is_null() {
+        let gids = slice::from_raw_parts(gan_mod_ids, n_gan_modal);
+        let gvals = slice::from_raw_parts(gan_mod_vals, n_gan_modal);
+        for i in 0..n_gan_modal {
+            ganancia_modal.push((gids[i], gvals[i]));
+        }
+    }
+
+    let mut priming_clases = Vec::new();
+    if n_priming > 0 && !prim_clases.is_null() && !prim_vals.is_null() {
+        let pcls = slice::from_raw_parts(prim_clases, n_priming);
+        let pvals = slice::from_raw_parts(prim_vals, n_priming);
+        for i in 0..n_priming {
+            priming_clases.push((pcls[i], pvals[i]));
+        }
+    }
+
+    let senal = SenalModulatoria {
+        contexto_id,
+        ganancia_modal,
+        ganancia_canal: Vec::new(),
+        temperatura_rbf: if temperatura_rbf.is_finite() && temperatura_rbf > 0.0 {
+            temperatura_rbf
+        } else {
+            1.0
+        },
+        priming_clases,
+    };
+
+    let r = motor.inferir_modulado(&mods, None, Some(&senal));
+    if !out_clase.is_null() {
+        *out_clase = r.clase_id.map(|c| c as i64).unwrap_or(-1);
+    }
+    if !out_confianza.is_null() {
+        *out_confianza = r.confianza;
+    }
+    if !out_es_ood.is_null() {
+        *out_es_ood = r.es_ood as u8;
+    }
+    if !out_engrama_id.is_null() {
+        *out_engrama_id = r.engrama_id.unwrap_or(0);
+    }
+    u8::from(r.clase_id.is_some())
 }
 
 // =============================================================================
@@ -798,4 +963,138 @@ pub unsafe extern "C" fn engrama_cortex_extraer_features(
     let out_slice = slice::from_raw_parts_mut(out_feats, feats.len());
     out_slice.copy_from_slice(&feats);
     ctx.dim_feat
+}
+
+/// Hook 5 (`v0.7.1`): Bucle cortical-hipocampal condicional de 1 salto sobre una imagen.
+/// Ejecuta pasada 1 *bottom-up* (`V1 -> V2 -> SPM -> MotorMultifaceta`) y dispara una única
+/// segunda pasada focalizada con `generar_priming_canales` solo si hay OOD, baja confianza
+/// (`< umbral_refinamiento`) o anomalía estructural en `EnrutamientoGeometrico`.
+#[no_mangle]
+pub unsafe extern "C" fn engrama_cortex_inferir_bucle(
+    cortex_ptr: *const CortexV2Handle,
+    motor_ptr: *mut MotorMultifaceta,
+    x_img: *const f32,
+    umbral_refinamiento: f32,
+    piso_priming: f32,
+    out_clase: *mut i64,
+    out_confianza: *mut f32,
+    out_delta_conf: *mut f32,
+    out_hubo_refinamiento: *mut u8,
+    out_es_ood: *mut u8,
+) -> u8 {
+    if cortex_ptr.is_null() || motor_ptr.is_null() || x_img.is_null() {
+        return 0;
+    }
+    let ctx = &*cortex_ptr;
+    let motor = &mut *motor_ptr;
+    let Some(ref v1) = ctx.v1 else {
+        return 0;
+    };
+    let dim_img = ctx.alto * ctx.ancho * ctx.canales;
+    let img_slice = slice::from_raw_parts(x_img, dim_img);
+    let img = Imagen2D::nueva(ctx.alto, ctx.ancho, ctx.canales, img_slice.to_vec());
+
+    let pool_v1 = PoolEspacial {
+        ventana: 2,
+        paso: 2,
+        modo: ModoPooling::HibridoMaxL2,
+    };
+
+    // Pasada 1: bottom-up rápida
+    let (mapa_v1, _) = v1.transformar(&img, &ctx.cfg_parche);
+    let (desc1, mapa_v2_opt, anomalia_geo, mejor_geo) = if let Some(ref v2) = ctx.v2 {
+        let v1_p = if mapa_v1.alto >= 8 && mapa_v1.ancho >= 8 {
+            pool_v1.aplicar(&mapa_v1)
+        } else {
+            mapa_v1.clone()
+        };
+        let (mv2, _) = v2.transformar_con_pool_hibrido(&v1_p);
+        let (anom, mgeo) = ctx
+            .router
+            .as_ref()
+            .map(|r| {
+                let g = r.evaluar(&mv2);
+                (g.anomalia_estructural, Some(g.mejor_clase_geo))
+            })
+            .unwrap_or((false, None));
+        let mut d = ctx
+            .spm_v1
+            .fusionar_multicapa_f32(&mapa_v1, &ctx.spm_v2, &mv2, 1.0);
+        for v in &mut d {
+            *v = v.max(0.0).sqrt();
+        }
+        (d, Some(mv2), anom, mgeo)
+    } else {
+        let mut d = ctx.spm_v1.codificar_f32(&mapa_v1);
+        for v in &mut d {
+            *v = v.max(0.0).sqrt();
+        }
+        (d, None, false, None)
+    };
+
+    let res1 = motor.inferir_modulado(&[(0, &desc1)], None, None);
+    let conf1 = res1.confianza;
+    let necesita_ref = res1.es_ood || conf1 < umbral_refinamiento || anomalia_geo;
+
+    let (res_final, hubo_ref, delta) = if !necesita_ref {
+        (res1, false, 0.0f32)
+    } else {
+        let mut candidatas: Vec<usize> = Vec::new();
+        if let Some(c) = res1.clase_id {
+            candidatas.push(c as usize);
+        }
+        if let Some(mg) = mejor_geo {
+            if !candidatas.contains(&mg) {
+                candidatas.push(mg);
+            }
+        }
+        let desc2 = if let (Some(ref router), Some(mut mv2)) = (ctx.router.as_ref(), mapa_v2_opt) {
+            let g_can = router.generar_priming_canales(&candidatas, piso_priming);
+            if g_can.len() == mv2.canales {
+                for celda in mv2.datos.chunks_exact_mut(mv2.canales) {
+                    for (v, &gc) in celda.iter_mut().zip(g_can.iter()) {
+                        *v *= gc;
+                    }
+                }
+            }
+            let mut d = ctx
+                .spm_v1
+                .fusionar_multicapa_f32(&mapa_v1, &ctx.spm_v2, &mv2, 1.0);
+            for v in &mut d {
+                *v = v.max(0.0).sqrt();
+            }
+            d
+        } else {
+            desc1
+        };
+        let priming_clases: Vec<(u32, f32)> =
+            candidatas.iter().map(|&c| (c as u32, 0.08)).collect();
+        let senal = SenalModulatoria {
+            contexto_id: 2,
+            ganancia_modal: Vec::new(),
+            ganancia_canal: Vec::new(),
+            temperatura_rbf: 1.25,
+            priming_clases,
+        };
+        let res2 = motor.inferir_modulado(&[(0, &desc2)], None, Some(&senal));
+        let d_conf = res2.confianza - conf1;
+        (res2, true, d_conf)
+    };
+
+    if !out_clase.is_null() {
+        *out_clase = res_final.clase_id.map(|c| c as i64).unwrap_or(-1);
+    }
+    if !out_confianza.is_null() {
+        *out_confianza = res_final.confianza;
+    }
+    if !out_delta_conf.is_null() {
+        *out_delta_conf = delta;
+    }
+    if !out_hubo_refinamiento.is_null() {
+        *out_hubo_refinamiento = hubo_ref as u8;
+    }
+    if !out_es_ood.is_null() {
+        *out_es_ood = res_final.es_ood as u8;
+    }
+    u8::from(res_final.clase_id.is_some())
 }

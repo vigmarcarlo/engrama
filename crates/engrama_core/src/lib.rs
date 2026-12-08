@@ -18,15 +18,15 @@ pub use consolidacion::{
 pub use engrama::{Engrama, Estimulo};
 pub use engrama_multifaceta::{
     ConfigMultifaceta, EngramaMultifaceta, FacetaModal, MotorMultifaceta, PrecisionModal,
-    ResultadoMultifaceta, TrazaMultifaceta,
+    ResultadoMultifaceta, SenalModulatoria, TrazaMultifaceta,
 };
 pub use invariantes::{Invariante, MotorInvariantes, ResultadoValidacion};
 pub use metrica::{ModeloBaseLineal, ProyectorMahalanobis};
 pub use red::{RedEngramatica, TrazaPropagacion};
 pub use serializacion_v3::{
     crc32_ieee, deserializar_v3_bytes, promover_engrama_v2_a_multifaceta, serializar_v3_bytes,
-    HeaderEngV3, FLAG_ESQUEMA_CONSOLIDADO, FLAG_INVARIANTES_ACTIVAS, FLAG_IVF_INDEXADO,
-    FLAG_MULTIFACETA, HEADER_V3_BYTES, MAGIC_ENG, VERSION_V3,
+    HeaderEngV3, FLAG_BANCOS_PRECISION, FLAG_ESQUEMA_CONSOLIDADO, FLAG_INVARIANTES_ACTIVAS,
+    FLAG_IVF_INDEXADO, FLAG_MULTIFACETA, HEADER_V3_BYTES, MAGIC_ENG, VERSION_V3,
 };
 pub use tipos::{
     ConfigEjecucion, ConfigEngrama, ConfigGeometria, ConfigPlasticidad, EngramaError,

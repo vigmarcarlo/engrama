@@ -144,7 +144,43 @@ def test_cortex_v2_pipeline_sintetico() -> None:
     assert res.acc_estandar >= 0.90, f"Acc CortexV2 sintético baja: {res}"
     feats = cortex.extraer_features(x_te, hilos=2)
     assert feats.shape == (n_te, dim_feat)
-    print(f"[OK] test_cortex_v2_pipeline_sintetico (acc={res.acc_estandar*100:.1f}%, dim={dim_feat})")
+
+    # Hook 5 FFI: bucle cortical-hipocampal condicional (1 pasada en caso claro, 2 en ambiguo)
+    motor = MotorMultifaceta(lambda_reg=0.05, umbral_ood=0.1)
+    feats_tr = cortex.extraer_features(x_tr[:6], hilos=2)
+    for i in range(6):
+        motor.aprender(int(y_tr[i]), [(0, feats_tr[i])])
+    rb_claro = cortex.inferir_bucle(x_tr[0], motor, umbral_refinamiento=0.5, piso_priming=0.25)
+    assert rb_claro.clase_id == int(y_tr[0]) and not rb_claro.hubo_refinamiento
+    x_ruido = np.clip(x_te[0] * 0.25 + rng.uniform(0.0, 0.8, size=x_te[0].shape).astype(np.float32), 0.0, 1.0)
+    rb_ref = cortex.inferir_bucle(x_ruido, motor, umbral_refinamiento=0.9999, piso_priming=0.25)
+    assert rb_ref.hubo_refinamiento
+    print(f"[OK] test_cortex_v2_pipeline_sintetico (acc={res.acc_estandar*100:.1f}%, dim={dim_feat}, bucle=OK)")
+
+
+def test_hooks_modulacion_y_banco_compartido_ffi() -> None:
+    # Hook 1 FFI: inferir_modulado con ganancia_modal cambiando perspectiva sin duplicar trazos
+    m = MotorMultifaceta(lambda_reg=0.25, umbral_ood=0.1)
+    m.aprender(0, {0: np.array([1.0, 0.0]), 1: np.array([0.0, 1.0])})
+    m.aprender(1, {0: np.array([0.0, 1.0]), 1: np.array([1.0, 0.0])})
+    q = {0: np.array([1.0, 0.0]), 1: np.array([1.0, 0.0])}
+    r0 = m.inferir_modulado(q, contexto_id=10, ganancia_modal={0: 1.0, 1: 0.0})
+    r1 = m.inferir_modulado(q, contexto_id=20, ganancia_modal={0: 0.0, 1: 1.0})
+    assert r0.clase_id == 0 and r1.clase_id == 1 and m.num_engramas == 2
+    assert "ctx=20" in m.explicar()
+
+    # Hook 2 FFI: banco compartido de precisión ahorrando >95% de memoria Cholesky
+    m_sin = MotorMultifaceta(umbral_cholesky=128)
+    m_con = MotorMultifaceta(umbral_cholesky=128)
+    bid = m_con.registrar_banco_precision(dim=64, lambda_reg=0.25, es_cholesky=True)
+    for i in range(40):
+        v = np.zeros(64, dtype=np.float32)
+        v[i % 64] = 1.0
+        m_sin.aprender(i % 4, [(0, v)])
+        m_con.aprender_con_banco(i % 4, [(0, v)], bancos=[bid], escalas=[1.0])
+    ahorro = 1.0 - (m_con.memoria_precision_bytes / m_sin.memoria_precision_bytes)
+    assert ahorro > 0.95, f"Ahorro insuficiente: {ahorro*100:.2f}%"
+    print(f"[OK] test_hooks_modulacion_y_banco_compartido_ffi (ahorro_mem={ahorro*100:.1f}%)")
 
 
 if __name__ == "__main__":
@@ -152,5 +188,6 @@ if __name__ == "__main__":
     test_consolidacion_y_persistencia_v3_crc32()
     test_llm_bridge_latencia_y_filtro_ood()
     test_cortex_v2_pipeline_sintetico()
-    print("\nTodos los tests de integración Python + Rust (v0.7/v0.2) pasaron al 100%.")
+    test_hooks_modulacion_y_banco_compartido_ffi()
+    print("\nTodos los tests de integración Python + Rust (v0.7.1/v0.2.1) pasaron al 100%.")
 

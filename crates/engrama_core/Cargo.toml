@@ -1,6 +1,6 @@
 [package]
 name = "engrama_core"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 description = "Núcleo Engramático v0.7.0 en Rust puro (std): EngramaMultifaceta, consolidación Welford, serialización .eng v3 con CRC32, IndiceIVF, Mahalanobis y C-ABI."
 
