@@ -1,52 +1,137 @@
-# Arquitectura Engramática (`engrama_core` + `engrama_cortex`)
+# Arquitectura Engramática (`engrama_core v0.7.1` + `engrama_cortex v0.2.1`)
 
-Workspace oficial de la **Arquitectura Engramática** en **Rust `std` puro (`0` dependencias externas, `0` GPU / `0` VRAM)** con bindings Python zero-copy (`ctypes` + NumPy).
+Motor cognitivo-relacional determinista en **Rust `std` puro (`0` dependencias externas, `0` GPU / `0` VRAM, `0` *backpropagation* global)** con puente C-ABI *zero-copy* y SDK Python (`numpy` como única dependencia de runtime).
 
-## Estructura del Repositorio
+Diseñado para **aprendizaje continuo sin *replay***, **fusión multimodal robusta ante caída sensorial**, **detección OOD / *Zero-Day***, **modulación contextual en inferencia sin mutar la memoria base** y **trazabilidad causal completa (`.explicar()`)**.
+
+---
+
+## Arquitectura del Workspace
 
 ```text
 Engrama/
-├── Cargo.toml                  # Workspace Rust unificado
-├── crates/                     # Motor activo (Rust std puro)
-│   ├── engrama_core/           # Núcleo general (v0.6.0 -> v0.7.0)
-│   └── engrama_cortex/         # Motor visual multicapa (v0.1.0 -> v0.2.0)
-├── python/                     # SDK Python unificado (engrama)
-├── benchmarks/                 # Evaluación reproducible (core, cortex, publicos, salud)
-├── tests/                      # Suite de integración Python + Rust
-├── apps/                       # Demos y aplicaciones externas
-├── docs/                       # Especificaciones (specs/), reportes (reportes/), artículos (paper/)
-└── archive/                    # Historial de prototipos v1..v5 y vision_poc (fuera de git)
+├── Cargo.toml                  # Workspace Rust unificado (0 deps externas)
+├── pyproject.toml / setup.py   # Empaquetado Python (C-ABI cdylib pura, solo numpy)
+├── crates/
+│   ├── engrama_core/           # v0.7.1: MotorMultifaceta, Welford, .eng v3 + CRC32, 5 Hooks Modulatorios
+│   ├── engrama_cortex/         # v0.2.1: CapaV1, CapaV2Dispersa (k-WTA), Enrutamiento, CG-Ridge
+│   └── engrama_ffi/            # v0.7.1: Interfaz C-ABI zero-copy unificada (cdylib)
+├── python/engrama/             # SDK Python (core.py, cortex.py, llm_bridge.py)
+├── examples/                   # Demostrador autocontenido (< 3 s en CPU)
+├── benchmarks/                 # Benchmarks reproducibles (core/, cortex/, publicos/, salud/)
+├── scripts/build_dist.py       # Compilación release + verificación C-ABI + wheel (.whl)
+├── tests/test_v07_v02.py       # Suite de integración Python + Rust
+└── docs/                       # api_referencia.md, specs/, reportes/, paper/
 ```
 
-## Crates del Workspace
+---
 
-* **`crates/engrama_core/` (`v0.6.0` — El Hipocampo computacional):** Unidad computacional relacional auditable para **aprendizaje continuo sin *replay***, detección ***Zero-Day* / OOD**, invariantes ontológicas deterministas, `IndiceIVF` online con poda exacta por desigualdad triangular, `ProyectorMahalanobis`, modo ***Residual Engrama*** con compuerta OOD suave y persistencia binaria `.eng` v2.
-  * `Split-MNIST` (`0` *replay*): **`96.06%`** (`2.68%` olvido; `95.88%` en `445.8 ms` con `IVF`).
-  * `Split-Fashion-MNIST` sobre *embeddings* congelados 64D (`0` *replay*): **`84.40%`** (`+12.4 pts` sobre `NCM`, `+29.9 pts` sobre `MLP + 2k replay`) + **`100.00%`** rechazo `MNIST` OOD.
-  * `AI4I 2020`: **`79.26%` F1** (superando a `HistGradientBoosting`, `RandomForest` y `MLP`) + **`100%`** *Zero-Day* a **`9.89 µs`/lectura**.
-  * `ECG5000`: **`99.19%`** selectiva a **`43.39 µs`/latido** en 1 hilo; `UCI Heart Disease`: **`82.7% ± 2.5%`** en `0.47 ms`.
-  * Reporte completo: [crates/engrama_core/docs/reporte_resultados_v6.md](crates/engrama_core/docs/reporte_resultados_v6.md).
-* **`crates/engrama_cortex/` (`v0.1.0` — La Neocorteza visual sin *backprop*):** Motor visual multicapa sobre `engrama_core` operando directamente en píxeles crudos (`CapaV1` compartida + LCN/ZCA + polaridad dual + poda de fondo + `SPM` + `GLVQ` + `CabezaResidual`).
-  * `MNIST` trasladado $\pm 3$ px (`0` *augmentation*): **`94.26%`** centrado · **`79.12%`** trasladado (`+31.94 pts` vs. plano).
-  * `Fashion-MNIST` (`60k/10k`) + `Split-Fashion-MNIST` CIL (`0` *replay*, píxeles crudos): **`84.41%`** estático · **`79.30%`** CIL final (`26.09 s` CPU).
-  * `CIFAR-10` RGB completo (`50k×2 / 10k`, `0` GPU, `0` *backprop*): **`73.87%`** estándar · **`74.87%`** Flip TTA (`3.61 GB` RAM).
-  * Reporte completo: [docs/reportes/reporte_engrama_cortex_carril_b.md](docs/reportes/reporte_engrama_cortex_carril_b.md).
+## Instalación Rápida
 
-## Artículos Científicos (`docs/paper/`)
-* **Artículo 1 (`engrama_core` v6):** [docs/paper/engrama_v6_articulo.pdf](docs/paper/engrama_v6_articulo.pdf) · [LaTeX](docs/paper/engrama_v6_articulo.tex) · [Markdown](docs/paper/engrama_v6_articulo.md)
-* **Artículo 2 (`engrama_cortex`):** [docs/paper/engrama_cortex_articulo.pdf](docs/paper/engrama_cortex_articulo.pdf) · [LaTeX](docs/paper/engrama_cortex_articulo.tex) · [Markdown](docs/paper/engrama_cortex_articulo.md)
-
-## Inicio Rápido
+### Opción A — Paquete Python instalable (`pip`)
 ```bash
-# 1. Ejecutar toda la suite de pruebas (0 dependencias externas)
-cargo test --workspace
+# Compila automáticamente engrama_ffi en release e instala el paquete `engrama`
+pip install . --no-build-isolation
 
-# 2. Compilar librería nativa compartida (cdylib) para bindings Python
-cargo build --release -p engrama_core --lib
-
-# 3. Verificar bindings Python zero-copy
-python3 crates/engrama_core/python/test_engrama_py.py
+# O generar wheel redistribuible en dist/ con verificación de símbolos C-ABI
+python3 scripts/build_dist.py
 ```
+
+### Opción B — Desarrollo directo en Rust + Python
+```bash
+# 1. Compilar librería nativa (con instrucciones nativas AVX2/FMA en x86_64)
+RUSTFLAGS="-C target-cpu=native" cargo build --release -p engrama_ffi
+
+# 2. Verificar suite completa (35 tests Rust + 5 tests Python-FFI)
+cargo test --workspace
+python3 tests/test_v07_v02.py
+
+# 3. Ejecutar demo de inicio rápido (< 3 s en CPU)
+python3 examples/demo_memoria_llm_edge.py
+```
+
+---
+
+## Ejemplos Mínimos de Uso
+
+### 1. `MotorMultifaceta`: Banco Compartido, `SenalModulatoria`, Vetos y `.eng` v3
+```python
+import numpy as np
+from engrama import MotorMultifaceta
+
+motor = MotorMultifaceta(lambda_reg=0.25, umbral_cholesky=128)
+banco_m0 = motor.registrar_banco_precision(dim=4, lambda_reg=0.25, es_cholesky=True)
+banco_m1 = motor.registrar_banco_precision(dim=2, lambda_reg=0.25, es_cholesky=True)
+
+id0 = motor.aprender_con_banco(0, {0: np.array([1, 0, 0, 0]), 1: np.array([0, 1])}, bancos=[banco_m0, banco_m1])
+id1 = motor.aprender_con_banco(1, {0: np.array([0, 1, 0, 0]), 1: np.array([1, 0])}, bancos=[banco_m0, banco_m1])
+motor.conectar_grafo(id0, id1, tipo_relacion=1, fuerza=0.5)
+motor.agregar_invariante_umbral("limite_sensor_x0", feature_idx=0, max_val=2.0)
+
+# Cambio de perspectiva contextual con 0 bytes adicionales
+q = {0: np.array([1, 0, 0, 0]), 1: np.array([1, 0])}
+r_ctx1 = motor.inferir_modulado(q, contexto_id=10, ganancia_modal={0: 1.0, 1: 0.0})
+r_ctx2 = motor.inferir_modulado(q, contexto_id=20, ganancia_modal={0: 0.0, 1: 1.0})
+print(r_ctx1.clase_id, r_ctx2.clase_id, "|", motor.explicar())
+
+motor.guardar_v3("modelo.eng")
+motor_recargado = MotorMultifaceta.cargar("modelo.eng")  # verifica CRC32
+```
+
+### 2. `MemoriaContinuaLLM`: Aprendizaje Sub-Milisegundo + Filtro OOD Auditable
+```python
+import numpy as np
+from engrama import MemoriaContinuaLLM
+
+bridge = MemoriaContinuaLLM(lambda_reg=0.002, umbral_ood=0.45)
+emb = np.zeros(384, dtype=np.float32); emb[:16] = 1.0
+bridge.aprender_hecho(emb, "politica_reembolso", {"doc": "manual_v2.pdf"})  # ~21-40 µs
+
+decision, conf, es_ood, meta, traza = bridge.verificar_y_recuperar(emb)
+print(decision, conf, es_ood, meta, traza)
+```
+
+### 3. `EngramaCortexV2`: Bucle Cortical-Hipocampal Condicional (`inferir_bucle`)
+```python
+import numpy as np
+from engrama import EngramaCortexV2, MotorMultifaceta
+
+cortex = EngramaCortexV2(alto=28, ancho=28, canales=1, n_filtros_v1=32, usar_v2=True, n_centroides_v2=32)
+cortex.entrenar(x_train, y_train, num_clases=10, flip_aug=False)
+feats = cortex.extraer_features(x_train[:1000])
+
+motor = MotorMultifaceta(lambda_reg=0.004, umbral_cholesky=16)
+for i in range(len(feats)):
+    motor.aprender(int(y_train[i]), [(0, feats[i])])
+motor.consolidar_memoria(umbral_similitud=1.2, min_soporte=2)
+
+# 1 pasada rápida en casos claros; 2da pasada focalizada ante ruido/oclusión
+res = cortex.inferir_bucle(x_test[0], motor, umbral_refinamiento=0.72, piso_priming=0.35)
+print(res.clase_id, res.confianza, res.refinado, res.delta_confianza)
+```
+
+---
+
+## Benchmarks Reales Verificados (`0` GPU, CPU pura)
+
+| Benchmark / Escenario | Resultado Principal | Eficiencia / Memoria | Comando de Reproducción |
+| :--- | :--- | :--- | :--- |
+| **Split-MNIST (CIL, 0 replay)** | **`96.06%`** (`2.68%` olvido) | `445.8 ms` con IVF | `cargo run --release -p engrama_core --example bench_split_mnist` |
+| **AI4I 2020 (Industrial + Zero-Day)** | **`79.26%` F1** · **`100%`** Zero-Day | `9.89 µs/lectura` | `cargo run --release -p engrama_core --example bench_ai4i` |
+| **ECG5000 (140D, Coseno, 1 hilo)** | **`99.19%`** selectiva (`99.04%` F1) | `43.39 µs/latido` | `cargo run --release -p engrama_core --example bench_ecg_arritmias` |
+| **CA-3: Consolidación CIL (20 tareas, 100 clases)** | **`78.96%` compresión** (`+0.25 pts` Acc) | `4 ms` consolidación Welford | `python3 benchmarks/core/bench_consolidacion_cil.py` |
+| **CA-4: Caída Sensorial Modal (`zeros`)** | **`95.45%` / `98.22%`** retención | **`21.6 µs/muestra`** · `99.5%` ahorro Cholesky | `python3 benchmarks/core/bench_multimodal_drop.py` |
+| **Modulación `v0.7.1` (AI4I + Fashion + LLM OOD)** | **`100%`** rechazo MNIST OOD · **`+70 pts`** Recall priming | **`21.2 µs/hecho`** · `99.9%` ahorro Cholesky · `0 B` cambio ctx | `python3 benchmarks/core/bench_modulacion_v071.py` |
+| **CIFAR-10 RGB (`50k×1 / 10k`, `v0.2.1`)** | **`74.32%`** est. · **`75.31%`** Flip TTA | `ridge (CG) = 15.64 s` · `3.20 GB` RAM | `python3 benchmarks/cortex/bench_cifar10_v2.py` |
+
+---
+
+## Documentación y Artículos Científicos
+* **Referencia de API y formato `.eng` v3:** [docs/api_referencia.md](docs/api_referencia.md)
+* **Reporte Capa Modulatoria `v0.7.1`:** [docs/reportes/reporte_modulacion_v071.md](docs/reportes/reporte_modulacion_v071.md)
+* **Reporte `Engrama Cortex` (`v0.1.0 → v0.2.1`):** [docs/reportes/reporte_engrama_cortex_carril_b.md](docs/reportes/reporte_engrama_cortex_carril_b.md)
+* **Artículo 1 (`engrama_core` v6/v0.7.1):** [docs/paper/engrama_v6_articulo.pdf](docs/paper/engrama_v6_articulo.pdf) · [LaTeX](docs/paper/engrama_v6_articulo.tex) · [Markdown](docs/paper/engrama_v6_articulo.md)
+* **Artículo 2 (`engrama_cortex` v0.1/v0.2.1):** [docs/paper/engrama_cortex_articulo.pdf](docs/paper/engrama_cortex_articulo.pdf) · [LaTeX](docs/paper/engrama_cortex_articulo.tex) · [Markdown](docs/paper/engrama_cortex_articulo.md)
 
 ## Licencia
 Distribuido bajo licencia **Apache-2.0** — ver [LICENSE](LICENSE).

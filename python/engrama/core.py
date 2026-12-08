@@ -20,16 +20,25 @@ def buscar_lib_ffi() -> Path:
         if p.exists():
             return p
 
+    fnames = ("libengrama_ffi.so", "libengrama_ffi.dylib", "engrama_ffi.dll")
+    # 1. Librería empaquetada dentro del paquete instalado (`engrama/_lib/`)
+    pkg_lib_dir = Path(__file__).resolve().parent / "_lib"
+    for fname in fnames:
+        cand = pkg_lib_dir / fname
+        if cand.exists():
+            return cand
+
+    # 2. Fallback de desarrollo en el workspace (`target/release/` o `target/debug/`)
     root = Path(__file__).resolve().parents[2]
     for subdir in ("target/release", "target/debug"):
-        for fname in ("libengrama_ffi.so", "libengrama_ffi.dylib", "engrama_ffi.dll"):
+        for fname in fnames:
             cand = root / subdir / fname
             if cand.exists():
                 return cand
 
     raise FileNotFoundError(
-        "No se encontró libengrama_ffi.so/.dylib/.dll. "
-        "Compila primero con: cargo build --release -p engrama_ffi"
+        "No se encontró libengrama_ffi.so/.dylib/.dll en `engrama/_lib/` ni en `target/`. "
+        "Compila primero con: cargo build --release -p engrama_ffi (o python3 scripts/build_dist.py)"
     )
 
 

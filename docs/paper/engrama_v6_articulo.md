@@ -226,3 +226,14 @@ La **Arquitectura Engramática (`engrama_core` v6)** demuestra que sustituir la 
 11. van de Ven, G. M., & Tolias, A. S. (2019). Three scenarios for continual learning. *arXiv:1904.07734* / *Nature Machine Intelligence* (2022).
 12. Zenke, F., Poole, B., & Ganguli, S. (2017). Continual learning through synaptic intelligence. *ICML*, 3987–3995.
 
+
+---
+
+## Extensión `engrama_core v0.7.1`: Memoria Multifaceta, Consolidación Welford y Capa Modulatoria
+
+En `v0.7.1` (Rust `std` puro + C-ABI `cdylib` *zero-copy*), el núcleo incorpora `EngramaMultifaceta`, consolidación nocturna por momentos paralelos de Welford sin datos crudos, formato binario `.eng` v3 con `CRC32` retrocompatible con v1/v2 y 5 *hooks* modulatorios (`SenalModulatoria`, `PrecisionModal::Compartida`, vetos en cortocircuito y propagación asociativa de 1 salto en `vecinos_grafo`):
+
+* **Consolidación CIL sin *replay* (20 tareas, 100 clases):** **`78.96%`** de compresión (`5,000 → 1,052` en `4 ms`) con `+0.25 pts` de precisión.
+* **Fusión multimodal y banco compartido (`PrecisionModal::Compartida`):** **`95.45%–98.22%`** de retención ante caída completa (`zeros`) a **`21.6 µs/muestra`** y **`99.5%–99.9%`** de ahorro en matrices Cholesky (AI4I 2020: `166,752 B → 96 B` en un único `.eng` v3 de `198.9 KB`).
+* **Polisemia contextual y vetos:** alternar 3 perfiles `SenalModulatoria` sobre AI4I requiere **`0 B`** adicionales, eleva Recall de fallo en `+70.0 pts` bajo *priming* y bloquea `95/1,000` sobrecargas térmicas en cortocircuito vía `.explicar()`.
+* **`MemoriaContinuaLLM` (embeddings congelados 64D):** inserción en **`21.2 µs/hecho`**, **`100.00%`** rechazo OOD sobre `MNIST` real (`1,000/1,000`) y aislamiento multi-contexto (`contexto_id`) con `Δhechos = 0`.
