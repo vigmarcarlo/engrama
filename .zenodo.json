@@ -1,0 +1,28 @@
+{
+    "title": "Engrama: A Pure-Rust Continual Memory, Contextual Modulation, and Backprop-Free Visual Cortex Engine",
+    "upload_type": "software",
+    "version": "0.8.1",
+    "language": "eng",
+    "access_right": "open",
+    "license": "Apache-2.0",
+    "creators": [
+        {
+            "name": "Carlo Morales, Vigmar José",
+            "affiliation": "Independent Researcher / Refactor Pattern Solutions"
+        }
+    ],
+    "description": "<p><strong>Engrama</strong> is a modular cognitive memory and local visual perception architecture implemented in pure Rust (<code>faer</code>, <code>matrixmultiply</code>, <code>rayon</code>, zero OS-level C/Fortran dependencies, zero GPU) with a zero-copy C-ABI and Python bindings.</p><p><strong>Included Subsystems (Release v0.8.1):</strong></p><ul><li><strong>engrama_core (v0.8.0):</strong> Multi-facet episodic and semantic memory with shared Cholesky precision banks (<code>PrecisionModal::Compartida</code>, 99.5%–99.9% memory reduction), data-free parallel Welford consolidation (78.96% compression in 4 ms across 20 continual tasks), runtime contextual modulation (<code>SenalModulatoria</code>) with zero prototype duplication, short-circuit ontological vetoes, single-hop associative graph propagation, <code>.eng</code> v3 binary persistence with CRC32 integrity, and <code>MemoriaContinuaLLM</code> (21.1 &mu;s/fact incremental learning and 100% cross-dataset OOD rejection with causal <code>.explicar()</code> traces).</li><li><strong>engrama_cortex (v0.3.0):</strong> Backpropagation-free local visual hierarchy combining L2-whitened V1 filters (<code>matrixmultiply::sgemm</code>), sparse k-WTA V2 representations, geometric part-whole routing, matrix-free Conjugate Gradient Ridge regression, and a conditional single-hop cortical-hippocampal top-down feedback loop (<code>inferir_con_bucle_core</code>).</li></ul><p>This archive contains the complete Rust workspace, C-ABI FFI crate, Python SDK, reproducible benchmark suites, and LaTeX manuscript sources.</p>",
+    "keywords": [
+        "continual learning",
+        "catastrophic forgetting",
+        "contextual modulation",
+        "neuro-symbolic AI",
+        "out-of-distribution detection",
+        "backpropagation-free learning",
+        "LLM external memory",
+        "edge AI",
+        "Rust",
+        "sparse coding"
+    ],
+    "notes": "Reproducible benchmarks (AI4I 2020, Split-CIFAR100, Fashion-MNIST, CIFAR-10, and LLM continual memory) and precompiled Python wheel build scripts are included in benchmarks/ and scripts/."
+}
