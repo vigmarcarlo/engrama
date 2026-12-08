@@ -143,66 +143,124 @@ impl CabezaResidual {
             *m *= inv_n;
         }
 
-        let tam_bloque = (n + hilos - 1) / hilos;
         let media_ref = &self.media;
         let inv_std_ref = &self.inv_std;
         let media_y_f32: Vec<f32> = media_y.iter().map(|&v| v as f32).collect();
         let media_y_ref = &media_y_f32;
 
-        // Acumular Gram G = X_std^T X_std en f32 por hilo (2×-4× más rápido en caché y SIMD)
-        let mut partes = Vec::with_capacity(hilos);
-        thread::scope(|s| {
+        // Acumular Gram G = X_std^T X_std particionando filas INTERCALADAS (r = h, h + hilos, ...):
+        // - Balanceo de carga 100% uniforme en el triángulo superior (vs ~2x desbalanceo en bloques)
+        // - Memoria total O(dim^2) (~12x menos RAM) y bloques BS=64 amigables a caché
+        let mut gram = vec![0.0f64; dim * dim];
+        let mut rhs = vec![0.0f64; dim * k_cls];
+
+        let franjas: Vec<(usize, Vec<f32>, Vec<f64>)> = thread::scope(|s| {
             let mut handles = Vec::with_capacity(hilos);
-            for b in 0..hilos {
-                let ini = b * tam_bloque;
-                let fin = (ini + tam_bloque).min(n);
-                if ini >= fin {
+            for h in 0..hilos {
+                if h >= dim {
                     continue;
                 }
                 handles.push(s.spawn(move || {
-                    let mut g_loc = vec![0.0f32; dim * dim];
-                    let mut b_loc = vec![0.0f64; dim * k_cls];
-                    let mut z = vec![0.0f32; dim];
-                    for i in ini..fin {
-                        let fila = &x_f32[i * dim..(i + 1) * dim];
-                        for j in 0..dim {
-                            z[j] = (fila[j] - media_ref[j]) * inv_std_ref[j];
-                        }
-                        let lbl = y[i] as usize;
-                        for r in 0..dim {
-                            let zr = z[r];
-                            let row_g = &mut g_loc[r * dim + r..(r + 1) * dim];
-                            let z_tail = &z[r..dim];
-                            for (dst, &zc) in row_g.iter_mut().zip(z_tail.iter()) {
-                                *dst += zr * zc;
-                            }
-                            let zr64 = zr as f64;
-                            let base_b = r * k_cls;
-                            for c in 0..k_cls {
-                                let yc = (if c == lbl { 1.0f32 } else { 0.0f32 } - media_y_ref[c]) as f64;
-                                b_loc[base_b + c] += zr64 * yc;
+                    let n_filas = (dim - 1 - h) / hilos + 1;
+                    let mut g_strip = vec![0.0f32; n_filas * dim];
+                    let mut b_strip = vec![0.0f64; n_filas * k_cls];
+                    const BS: usize = 64;
+                    let mut z_blk = vec![0.0f32; BS * dim];
+
+                    let mut i0 = 0usize;
+                    while i0 < n {
+                        let i1 = (i0 + BS).min(n);
+                        let bs_eff = i1 - i0;
+                        for bi in 0..bs_eff {
+                            let src = &x_f32[(i0 + bi) * dim..(i0 + bi + 1) * dim];
+                            let dst = &mut z_blk[bi * dim..(bi + 1) * dim];
+                            for j in 0..dim {
+                                dst[j] = (src[j] - media_ref[j]) * inv_std_ref[j];
                             }
                         }
+                        // Acumular Gram con desenrollado 4 muestras (mejor reuso de registros AVX2)
+                        let mut bi = 0usize;
+                        while bi + 4 <= bs_eff {
+                            let z0 = &z_blk[bi * dim..(bi + 1) * dim];
+                            let z1 = &z_blk[(bi + 1) * dim..(bi + 2) * dim];
+                            let z2 = &z_blk[(bi + 2) * dim..(bi + 3) * dim];
+                            let z3 = &z_blk[(bi + 3) * dim..(bi + 4) * dim];
+                            let l0 = y[i0 + bi] as usize;
+                            let l1 = y[i0 + bi + 1] as usize;
+                            let l2 = y[i0 + bi + 2] as usize;
+                            let l3 = y[i0 + bi + 3] as usize;
+                            for r_loc in 0..n_filas {
+                                let r = h + r_loc * hilos;
+                                let zr0 = z0[r];
+                                let zr1 = z1[r];
+                                let zr2 = z2[r];
+                                let zr3 = z3[r];
+                                let row_g = &mut g_strip[r_loc * dim + r..(r_loc + 1) * dim];
+                                let t0 = &z0[r..dim];
+                                let t1 = &z1[r..dim];
+                                let t2 = &z2[r..dim];
+                                let t3 = &z3[r..dim];
+                                for j in 0..row_g.len() {
+                                    row_g[j] += zr0 * t0[j] + zr1 * t1[j] + zr2 * t2[j] + zr3 * t3[j];
+                                }
+                                let base_b = r_loc * k_cls;
+                                for c in 0..k_cls {
+                                    let mc = media_y_ref[c];
+                                    let y0 = (if c == l0 { 1.0f32 } else { 0.0f32 } - mc) as f64;
+                                    let y1 = (if c == l1 { 1.0f32 } else { 0.0f32 } - mc) as f64;
+                                    let y2 = (if c == l2 { 1.0f32 } else { 0.0f32 } - mc) as f64;
+                                    let y3 = (if c == l3 { 1.0f32 } else { 0.0f32 } - mc) as f64;
+                                    b_strip[base_b + c] += (zr0 as f64) * y0
+                                        + (zr1 as f64) * y1
+                                        + (zr2 as f64) * y2
+                                        + (zr3 as f64) * y3;
+                                }
+                            }
+                            bi += 4;
+                        }
+                        while bi < bs_eff {
+                            let z = &z_blk[bi * dim..(bi + 1) * dim];
+                            let lbl = y[i0 + bi] as usize;
+                            for r_loc in 0..n_filas {
+                                let r = h + r_loc * hilos;
+                                let zr = z[r];
+                                let row_g = &mut g_strip[r_loc * dim + r..(r_loc + 1) * dim];
+                                let z_tail = &z[r..dim];
+                                for (dst, &zc) in row_g.iter_mut().zip(z_tail.iter()) {
+                                    *dst += zr * zc;
+                                }
+                                let zr64 = zr as f64;
+                                let base_b = r_loc * k_cls;
+                                for c in 0..k_cls {
+                                    let yc = (if c == lbl { 1.0f32 } else { 0.0f32 }
+                                        - media_y_ref[c]) as f64;
+                                    b_strip[base_b + c] += zr64 * yc;
+                                }
+                            }
+                            bi += 1;
+                        }
+                        i0 = i1;
                     }
-                    (g_loc, b_loc)
+                    (h, g_strip, b_strip)
                 }));
             }
-            for h in handles {
-                partes.push(h.join().expect("hilo Gram Ridge falló"));
-            }
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("hilo Gram Ridge falló"))
+                .collect()
         });
 
-        let mut gram = vec![0.0f64; dim * dim];
-        let mut rhs = vec![0.0f64; dim * k_cls];
-        for (g_l, b_l) in partes {
-            for r in 0..dim {
-                let base_g = r * dim;
-                for c in r..dim {
-                    gram[base_g + c] += g_l[base_g + c] as f64;
+        for (h, g_strip, b_strip) in franjas {
+            let n_filas = (dim - 1 - h) / hilos + 1;
+            for r_loc in 0..n_filas {
+                let r = h + r_loc * hilos;
+                let src_g = &g_strip[r_loc * dim + r..(r_loc + 1) * dim];
+                let dst_g = &mut gram[r * dim + r..(r + 1) * dim];
+                for (d, &s) in dst_g.iter_mut().zip(src_g.iter()) {
+                    *d = s as f64;
                 }
-            }
-            for i in 0..rhs.len() {
-                rhs[i] += b_l[i];
+                rhs[r * k_cls..(r + 1) * k_cls]
+                    .copy_from_slice(&b_strip[r_loc * k_cls..(r_loc + 1) * k_cls]);
             }
         }
         for r in 0..dim {

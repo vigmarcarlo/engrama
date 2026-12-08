@@ -304,9 +304,21 @@ impl BlanqueadorZca {
         let mut norm_sq = 0.0f32;
         for i in 0..d {
             let fila = &self.matriz_w[i * d..(i + 1) * d];
-            let mut acc = 0.0f32;
-            for j in 0..d {
-                acc += fila[j] * tmp[j];
+            let mut s0 = 0.0f32;
+            let mut s1 = 0.0f32;
+            let mut s2 = 0.0f32;
+            let mut s3 = 0.0f32;
+            let mut cf = fila.chunks_exact(4);
+            let mut ct = tmp.chunks_exact(4);
+            for (xf, xt) in cf.by_ref().zip(ct.by_ref()) {
+                s0 += xf[0] * xt[0];
+                s1 += xf[1] * xt[1];
+                s2 += xf[2] * xt[2];
+                s3 += xf[3] * xt[3];
+            }
+            let mut acc = (s0 + s1) + (s2 + s3);
+            for (&xf, &xt) in cf.remainder().iter().zip(ct.remainder().iter()) {
+                acc += xf * xt;
             }
             vec[i] = acc;
             norm_sq += acc * acc;

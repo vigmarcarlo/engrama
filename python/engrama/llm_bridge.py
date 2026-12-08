@@ -100,3 +100,4 @@ class MemoriaContinuaLLM:
     @property
     def num_hechos(self) -> int:
         return self._motor.num_engramas
+

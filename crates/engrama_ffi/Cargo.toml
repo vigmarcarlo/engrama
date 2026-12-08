@@ -11,3 +11,4 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 engrama_core = { path = "../engrama_core" }
 engrama_cortex = { path = "../engrama_cortex" }
+

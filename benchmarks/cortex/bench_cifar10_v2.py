@@ -64,6 +64,7 @@ def correr_config(
     usar_v2: bool,
     n_v2: int,
     lambda_ridge: float,
+    flip_aug: bool = True,
 ) -> tuple[float, float, float]:
     cortex = EngramaCortexV2(
         alto=32,
@@ -78,7 +79,7 @@ def correr_config(
         usar_enrutamiento=usar_v2,
     )
     t0 = time.perf_counter()
-    dim = cortex.entrenar(x_tr, y_tr, num_clases=10, flip_aug=True, hilos=0)
+    dim = cortex.entrenar(x_tr, y_tr, num_clases=10, flip_aug=flip_aug, hilos=0)
     t_train = time.perf_counter() - t0
     res = cortex.evaluar(x_te, y_te, flip_tta=True, hilos=0)
     ram = pico_ram_gb()
@@ -95,15 +96,17 @@ def main() -> None:
     n_v1 = int(os.environ.get("CORTEX_V1", "512"))
     n_v2 = int(os.environ.get("CORTEX_V2", "256"))
     solo_v2 = os.environ.get("CORTEX_SOLO_V2", "0") == "1"
+    flip_aug = os.environ.get("CORTEX_FLIP_AUG", "1") == "1"
 
     x_tr, y_tr, x_te, y_te = cargar_cifar10(n_train, n_test)
+    mult_str = "×2" if flip_aug else "×1"
     print("=" * 92)
-    print(f"  CA-2: Ablación CIFAR-10 ({n_train}×2 train / {n_test} test, CPU pura, 0 GPU, 0 backprop)")
+    print(f"  CA-2: Ablación CIFAR-10 ({n_train}{mult_str} train / {n_test} test, CPU pura, 0 GPU, 0 backprop)")
     print("=" * 92)
 
     if not solo_v2:
         correr_config(
-            f"Solo V1 ({n_v1}f)",
+            f"Solo V1 ({min(n_v1, 256)}f)",
             x_tr,
             y_tr,
             x_te,
@@ -112,6 +115,7 @@ def main() -> None:
             usar_v2=False,
             n_v2=0,
             lambda_ridge=250.0,
+            flip_aug=flip_aug,
         )
 
     acc_std, acc_tta, t_train = correr_config(
@@ -124,6 +128,7 @@ def main() -> None:
         usar_v2=True,
         n_v2=n_v2,
         lambda_ridge=450.0,
+        flip_aug=flip_aug,
     )
     ram = pico_ram_gb()
     print("=" * 92)
@@ -133,3 +138,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
