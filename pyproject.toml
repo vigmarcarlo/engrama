@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "engrama"
-version = "0.7.1"
-description = "Arquitectura Engramática (engrama_core v0.7.1 + engrama_cortex v0.2.1): memoria continua sin replay, modulación contextual, OOD determinista y FFI zero-copy en Rust std puro."
+version = "0.8.0"
+description = "Arquitectura Engramática (engrama_core v0.8.0 + engrama_cortex v0.3.0): memoria continua sin replay, modulación contextual, OOD determinista y aceleración BLAS 100% Rust puro (faer + matrixmultiply + rayon)."
 readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.9"
@@ -38,3 +38,4 @@ where = ["python"]
 
 [tool.setuptools.package-data]
 engrama = ["_lib/*.so", "_lib/*.dylib", "_lib/*.dll"]
+

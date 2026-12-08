@@ -10,6 +10,8 @@
 use std::thread;
 use std::time::Instant;
 
+use rayon::prelude::*;
+
 use crate::parche::RngLigero;
 
 #[derive(Debug, Clone, Copy)]
@@ -227,7 +229,6 @@ impl CabezaResidual {
 
         let max_iter = 64usize;
         let lam = self.config.lambda_ridge;
-        let mut p_tilde = vec![0.0f32; k_cls * dim];
         let mut s_shift = vec![0.0f32; k_cls];
 
         for _iter in 0..max_iter {
@@ -237,76 +238,89 @@ impl CabezaResidual {
             }
             let n_act = clases_activas.len();
 
-            // Precalcular p_tilde = p * inv_std y desplazamiento s = dot(media, p_tilde)
+            // Precalcular P_tilde (dim × n_act, row-major) y desplazamiento s = dot(media, p_tilde)
+            let mut p_tilde_dm = vec![0.0f32; dim * n_act];
             for (ai, &c) in clases_activas.iter().enumerate() {
                 let base_p = c * dim;
-                let base_t = ai * dim;
                 let mut sh = 0.0f64;
                 for j in 0..dim {
                     let pt = (p_c[base_p + j] as f32) * inv_std_ref[j];
-                    p_tilde[base_t + j] = pt;
+                    p_tilde_dm[j * n_act + ai] = pt;
                     sh += (media_ref[j] as f64) * (pt as f64);
                 }
                 s_shift[ai] = sh as f32;
             }
 
-            let pt_ref = &p_tilde[..n_act * dim];
+            let pt_ref = &p_tilde_dm;
             let sh_ref = &s_shift[..n_act];
 
-            // Una sola pasada streaming paralela sobre x_f32 para v = X_std p y g = X^T v (acumulado en f64)
-            let partes_ap: Vec<(Vec<f64>, Vec<f64>)> = thread::scope(|s| {
-                let mut handles = Vec::with_capacity(hilos);
-                for h in 0..hilos {
-                    let ini = h * tam_bloque;
-                    let fin = (ini + tam_bloque).min(n);
-                    if ini >= fin {
-                        continue;
+            // Multiplicación matriz-matriz simultánea (X_chunk * P_tilde y V_chunk^T * X_chunk)
+            // usando `matrixmultiply::sgemm` (micro-kernels AVX2/FMA) paralelizada con `rayon`
+            // y acumulada en `f64` por bloque de 512 muestras para estabilidad numérica total.
+            // Bloques grandes (~1 bloque por hilo) para minimizar asignaciones y reducciones
+            let chunk_n = (n / hilos.max(1)).max(1024).min(4096);
+            let n_chunks = (n + chunk_n - 1) / chunk_n;
+            let partes_ap: Vec<(Vec<f64>, Vec<f64>)> = (0..n_chunks)
+                .into_par_iter()
+                .map(|ch_idx| {
+                    let ini = ch_idx * chunk_n;
+                    let fin = (ini + chunk_n).min(n);
+                    let b = fin - ini;
+                    let x_blk = &x_f32[ini * dim..fin * dim];
+
+                    // 1. V = X_blk (b × dim) * P_tilde (dim × n_act) -> (b × n_act)
+                    let mut v_blk = vec![0.0f32; b * n_act];
+                    unsafe {
+                        matrixmultiply::sgemm(
+                            b,
+                            dim,
+                            n_act,
+                            1.0,
+                            x_blk.as_ptr(),
+                            dim as isize,
+                            1,
+                            pt_ref.as_ptr(),
+                            n_act as isize,
+                            1,
+                            0.0,
+                            v_blk.as_mut_ptr(),
+                            n_act as isize,
+                            1,
+                        );
                     }
-                    handles.push(s.spawn(move || {
-                        let mut g_loc = vec![0.0f64; n_act * dim];
-                        let mut sv_loc = vec![0.0f64; n_act];
-                        for i in ini..fin {
-                            let x = &x_f32[i * dim..(i + 1) * dim];
-                            for ai in 0..n_act {
-                                let pt = &pt_ref[ai * dim..(ai + 1) * dim];
-                                // Producto punto desenrollado ×8 (AVX2/FMA)
-                                let mut s0 = 0.0f32;
-                                let mut s1 = 0.0f32;
-                                let mut s2 = 0.0f32;
-                                let mut s3 = 0.0f32;
-                                let mut s4 = 0.0f32;
-                                let mut s5 = 0.0f32;
-                                let mut s6 = 0.0f32;
-                                let mut s7 = 0.0f32;
-                                let mut cx = x.chunks_exact(8);
-                                let mut cp = pt.chunks_exact(8);
-                                for (xx, pp) in cx.by_ref().zip(cp.by_ref()) {
-                                    s0 += xx[0] * pp[0];
-                                    s1 += xx[1] * pp[1];
-                                    s2 += xx[2] * pp[2];
-                                    s3 += xx[3] * pp[3];
-                                    s4 += xx[4] * pp[4];
-                                    s5 += xx[5] * pp[5];
-                                    s6 += xx[6] * pp[6];
-                                    s7 += xx[7] * pp[7];
-                                }
-                                let mut d = ((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7));
-                                for (&xx, &pp) in cx.remainder().iter().zip(cp.remainder().iter()) {
-                                    d += xx * pp;
-                                }
-                                let v64 = (d as f64) - (sh_ref[ai] as f64);
-                                sv_loc[ai] += v64;
-                                let dst = &mut g_loc[ai * dim..(ai + 1) * dim];
-                                for j in 0..dim {
-                                    dst[j] += v64 * (x[j] as f64);
-                                }
-                            }
+                    let mut sv_loc = vec![0.0f64; n_act];
+                    for bi in 0..b {
+                        let row = &mut v_blk[bi * n_act..(bi + 1) * n_act];
+                        for ai in 0..n_act {
+                            row[ai] -= sh_ref[ai];
+                            sv_loc[ai] += row[ai] as f64;
                         }
-                        (g_loc, sv_loc)
-                    }));
-                }
-                handles.into_iter().map(|h| h.join().unwrap()).collect()
-            });
+                    }
+
+                    // 2. G_blk = V^T (n_act × b) * X_blk (b × dim) -> (n_act × dim)
+                    let mut g_blk_f32 = vec![0.0f32; n_act * dim];
+                    unsafe {
+                        matrixmultiply::sgemm(
+                            n_act,
+                            b,
+                            dim,
+                            1.0,
+                            v_blk.as_ptr(),
+                            1,
+                            n_act as isize,
+                            x_blk.as_ptr(),
+                            dim as isize,
+                            1,
+                            0.0,
+                            g_blk_f32.as_mut_ptr(),
+                            dim as isize,
+                            1,
+                        );
+                    }
+                    let g_loc: Vec<f64> = g_blk_f32.into_iter().map(|v| v as f64).collect();
+                    (g_loc, sv_loc)
+                })
+                .collect();
 
             let mut g_tot = vec![0.0f64; n_act * dim];
             let mut sv_tot = vec![0.0f64; n_act];

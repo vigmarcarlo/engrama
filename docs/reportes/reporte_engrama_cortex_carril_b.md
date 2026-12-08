@@ -149,3 +149,17 @@ cargo run --release --example exp_cifar10_cortex_full
 
 * **Desglose CPU `v0.2.1` (`156.9 s`):** `v1+v2_dict = 11.24 s` | `extract = 123.82 s` | `ridge (CG) = 15.64 s` | `residuo = 5.82 s`.
 * **Avance neto:** supera `v0.1.0` (`75.31%` vs `74.87%`) usando la mitad de vistas de entrenamiento, reduce la RAM pico a `3.20 GB` y acelera `ridge` en **`~7.7×`** sin materializar la matriz de Gram $D \times D$.
+
+---
+
+## 8. Hito `engrama_cortex v0.3.0` (`matrixmultiply::sgemm` + `rayon`, 100% Rust puro)
+
+**Tag Git:** `v0.8.0-rust-blas`  
+Sustituyendo los lazos manuales en `CapaV1::transformar` (ZCA + proyección de diccionario por lotes) y en `CG-Ridge` por **`matrixmultiply::sgemm`** (micro-kernels SIMD con *cache-tiling* L1/L2) + **`rayon`**, sin enlaces C/Fortran del sistema (`0` GPU):
+
+| Configuración `v0.3.0` (`50k×1` / `10k`) | `dim` | Acc Estándar | Flip TTA | `extract` | `ridge` | Train Total | RAM pico |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `V1(512f) + V2(256c) + Enrut` | `6,144` | `74.54%` | `75.49%` | **`69.11 s`** (`-44%`) | `16.21 s` | **`99.6 s`** | **`3.24 GB`** |
+| **`V1(768f) + V2(256c) + Enrut`** | **`8,192`** | **`75.45%`** | **`76.36%`** | `102.60 s` | `26.76 s` | `147.8 s` | **`4.57 GB`** |
+
+* **Avance neto:** nuevo máximo de precisión en `CIFAR-10` sin backprop (**`76.36%` Flip TTA**, `+1.49 pts` sobre `v0.1.0` con la mitad de vistas) y aceleración de **`1.8×`** en `extract` (`123.8 s → 69.1 s` en `6,144D`). El techo `≥ 80.0%` en `< 45 s` permanece abierto como línea de investigación futura (ej. proyección convolucional por lotes multi-imagen).

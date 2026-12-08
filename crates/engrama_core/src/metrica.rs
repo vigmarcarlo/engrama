@@ -8,25 +8,24 @@
 //! 2. `ModeloBaseLineal`: tendencia lineal regularizada $\hat{y}_{\text{base}}(x) = \beta_0 + \beta^T x$
 //!    para el modo *Residual Engrama* (extrapolación limpia en colas + compuerta OOD suave).
 
+use faer::{Mat, Side};
+
 use crate::tipos::{EngramaError, Salida};
 
-/// Factorización de Cholesky inferior $A = L L^T$ para matriz simétrica definida positiva `d × d`.
+/// Factorización de Cholesky inferior $A = L L^T$ mediante `faer` (100% Rust puro)
+/// sobre vista matricial *zero-copy* (simétrica definida positiva `d × d`).
 pub(crate) fn cholesky_lower(a: &[f64], d: usize) -> Option<Vec<f64>> {
+    if d == 0 || a.len() < d * d {
+        return None;
+    }
+    // `a` es simétrica, por lo que su vista column-major coincide exactamente con row-major
+    let view = faer::mat::from_column_major_slice(&a[..d * d], d, d);
+    let llt = view.cholesky(Side::Lower).ok()?;
+    let l_mat = llt.compute_l();
     let mut l = vec![0.0f64; d * d];
     for i in 0..d {
         for j in 0..=i {
-            let mut sum = a[i * d + j];
-            for k in 0..j {
-                sum -= l[i * d + k] * l[j * d + k];
-            }
-            if i == j {
-                if sum <= 1e-15 || !sum.is_finite() {
-                    return None;
-                }
-                l[i * d + j] = sum.sqrt();
-            } else {
-                l[i * d + j] = sum / l[j * d + j];
-            }
+            l[i * d + j] = l_mat[(i, j)];
         }
     }
     Some(l)
@@ -45,25 +44,30 @@ pub(crate) fn resolver_l_inferior(l: &[f64], d: usize, b: &[f64], out: &mut [f64
     }
 }
 
-/// Resuelve $L^T x = z$ (sustitución hacia atrás) para $L$ triangular inferior `d × d`.
-#[inline]
-pub(crate) fn resolver_l_superior(l: &[f64], d: usize, z: &[f64], out: &mut [f64]) {
-    for i in (0..d).rev() {
-        let mut sum = z[i];
-        for j in (i + 1)..d {
-            sum -= l[j * d + i] * out[j];
-        }
-        out[i] = sum / l[i * d + i];
-    }
-}
-
-/// Resuelve $A x = b$ dado el factor de Cholesky $L$ ($A = L L^T$).
+/// Resuelve $A x = b$ dado el factor de Cholesky $L$ ($A = L L^T$) usando `faer` triangular solve.
 pub(crate) fn resolver_cholesky(l: &[f64], d: usize, b: &[f64]) -> Vec<f64> {
-    let mut z = vec![0.0f64; d];
-    let mut x = vec![0.0f64; d];
-    resolver_l_inferior(l, d, b, &mut z);
-    resolver_l_superior(l, d, &z, &mut x);
-    x
+    let mut l_mat = Mat::<f64>::zeros(d, d);
+    for i in 0..d {
+        for j in 0..=i {
+            l_mat[(i, j)] = l[i * d + j];
+        }
+    }
+    let mut rhs = Mat::<f64>::zeros(d, 1);
+    for i in 0..d {
+        rhs[(i, 0)] = b[i];
+    }
+    // L * z = b, luego L^T * x = z
+    faer::linalg::triangular_solve::solve_lower_triangular_in_place(
+        l_mat.as_ref(),
+        rhs.as_mut(),
+        faer::Parallelism::None,
+    );
+    faer::linalg::triangular_solve::solve_upper_triangular_in_place(
+        l_mat.as_ref().transpose(),
+        rhs.as_mut(),
+        faer::Parallelism::None,
+    );
+    (0..d).map(|i| rhs[(i, 0)]).collect()
 }
 
 /// Proyector lineal de blanqueo + ponderación por efecto parcial (`W (x - media)`).

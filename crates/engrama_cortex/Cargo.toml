@@ -1,9 +1,11 @@
 [package]
 name = "engrama_cortex"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
-description = "Engrama Cortex v0.2.0: motor visual multicapa con CapaV2 dispersa (k-WTA + K-Means esférico), pooling híbrido Max+L2, enrutamiento geométrico y CabezaResidual sin backprop."
+description = "Engrama Cortex v0.3.0: motor visual multicapa acelerado con matrixmultiply (SGEMM AVX2) + rayon, CapaV2Dispersa k-WTA, EnrutamientoGeometrico y CG-Ridge sin backprop."
 
 [dependencies]
 engrama_core = { path = "../engrama_core" }
+matrixmultiply = "0.3"
+rayon = "1.10"
 
