@@ -1,0 +1,13 @@
+[package]
+name = "engrama_ffi"
+version = "0.7.0"
+edition = "2021"
+description = "Interfaz C-ABI zero-copy (cdylib) unificada para engrama_core v0.7.0 y engrama_cortex v0.2.0 (0 dependencias externas)."
+
+[lib]
+name = "engrama_ffi"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+engrama_core = { path = "../engrama_core" }
+engrama_cortex = { path = "../engrama_cortex" }

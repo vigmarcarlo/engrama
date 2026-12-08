@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/engrama_core",
     "crates/engrama_cortex",
+    "crates/engrama_ffi",
 ]
 
 [profile.release]
