@@ -13,7 +13,7 @@ Este documento centraliza los metadatos listos para copiar y pegar en **arXiv** 
 * **Categoría secundaria arXiv:** `cs.LG` (Machine Learning)
 * **Autor:** Vigmar José Carlo Morales (`vigmarcarlo@gmail.com`)
 * **Licencia recomendada arXiv:** arXiv.org perpetual, non-exclusive license (o CC BY 4.0)
-* **Comentarios arXiv:** `5 pages, 4 tables. Pure-Rust implementation (engrama_core v0.8.0, 0 GPU). Code and reproducible benchmarks archived at Zenodo DOI: 10.5281/zenodo.XXXXXXX.`
+* **Comentarios arXiv:** `5 pages, 4 tables. Pure-Rust implementation (engrama_core v0.8.0, 0 GPU). Code and reproducible benchmarks archived at Zenodo DOI: 10.5281/zenodo.24980564.`
 
 ### Título definitivo
 ```text
@@ -35,7 +35,7 @@ Deep neural networks trained via global backpropagation excel at raw sensory per
   title        = {Engrama Core: A Modulated Relational Memory Architecture for Replay-Free Continual Learning, Multimodal Robustness, and Deterministic OOD Detection},
   year         = {2026},
   howpublished = {arXiv preprint (Engrama Project v0.8.0)},
-  note         = {Software archived at Zenodo DOI: 10.5281/zenodo.XXXXXXX}
+  note         = {Software archived at Zenodo DOI: 10.5281/zenodo.24980564}
 }
 ```
 
@@ -50,7 +50,7 @@ Deep neural networks trained via global backpropagation excel at raw sensory per
 * **Categoría secundaria arXiv:** `cs.NE` (Neural and Evolutionary Computing)
 * **Autor:** Vigmar José Carlo Morales (`vigmarcarlo@gmail.com`)
 * **Licencia recomendada arXiv:** arXiv.org perpetual, non-exclusive license (o CC BY 4.0)
-* **Comentarios arXiv:** `4 pages, 4 tables. Pure-Rust implementation (engrama_cortex v0.3.0, 0 GPU, 0 global backpropagation). Companion to Engrama Core. Code archived at Zenodo DOI: 10.5281/zenodo.XXXXXXX.`
+* **Comentarios arXiv:** `4 pages, 4 tables. Pure-Rust implementation (engrama_cortex v0.3.0, 0 GPU, 0 global backpropagation). Companion to Engrama Core. Code archived at Zenodo DOI: 10.5281/zenodo.24980564.`
 
 ### Título definitivo
 ```text
@@ -72,7 +72,7 @@ Convolutional neural networks trained via global backpropagation dominate comput
   title        = {Engrama Cortex: Backpropagation-Free Visual Perception with Sparse k-WTA Co-Occurrence, Geometric Routing, and Matrix-Free Residual Inference},
   year         = {2026},
   howpublished = {arXiv preprint (Engrama Project v0.3.0)},
-  note         = {Software archived at Zenodo DOI: 10.5281/zenodo.XXXXXXX}
+  note         = {Software archived at Zenodo DOI: 10.5281/zenodo.24980564}
 }
 ```
 
@@ -80,6 +80,6 @@ Convolutional neural networks trained via global backpropagation dominate comput
 
 ## Lista de Verificación Pre-Envío (arXiv + Zenodo)
 
-1. Crear el *GitHub Release* sobre el tag `v0.8.0-rust-blas` (o `v0.8.1-arxiv-ready`) con el webhook de **Zenodo** habilitado para obtener el DOI permanente (`10.5281/zenodo.XXXXXXX`).
-2. Reemplazar `10.5281/zenodo.XXXXXXX` en `docs/paper/engrama_{core,cortex}_{en,es}.tex` y regenerar los paquetes `dist/arxiv/*.tar.gz`.
+1. Crear el *GitHub Release* sobre el tag `v0.8.0-rust-blas` (o `v0.8.1-arxiv-ready`) con el webhook de **Zenodo** habilitado para obtener el DOI permanente (`10.5281/zenodo.24980564`).
+2. Reemplazar `10.5281/zenodo.24980564` en `docs/paper/engrama_{core,cortex}_{en,es}.tex` y regenerar los paquetes `dist/arxiv/*.tar.gz`.
 3. Subir `dist/arxiv/engrama_core_v080_arxiv.tar.gz` (`cs.AI` / `cs.LG`) y `dist/arxiv/engrama_cortex_v030_arxiv.tar.gz` (`cs.CV` / `cs.NE`) en https://arxiv.org/submit.

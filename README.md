@@ -146,7 +146,7 @@ print(res.clase_id, res.confianza, res.refinado, res.delta_confianza)
   title        = {Engrama Core: A Modulated Relational Memory Architecture for Replay-Free Continual Learning, Multimodal Robustness, and Deterministic OOD Detection},
   year         = {2026},
   howpublished = {arXiv preprint (Engrama Project v0.8.0)},
-  note         = {Software archived at Zenodo DOI: 10.5281/zenodo.XXXXXXX}
+  note         = {Software archived at Zenodo DOI: 10.5281/zenodo.24980564}
 }
 
 @misc{carlomorales2026engramacortex,
@@ -154,7 +154,7 @@ print(res.clase_id, res.confianza, res.refinado, res.delta_confianza)
   title        = {Engrama Cortex: Backpropagation-Free Visual Perception with Sparse k-WTA Co-Occurrence, Geometric Routing, and Matrix-Free Residual Inference},
   year         = {2026},
   howpublished = {arXiv preprint (Engrama Project v0.3.0)},
-  note         = {Software archived at Zenodo DOI: 10.5281/zenodo.XXXXXXX}
+  note         = {Software archived at Zenodo DOI: 10.5281/zenodo.24980564}
 }
 ```
 
