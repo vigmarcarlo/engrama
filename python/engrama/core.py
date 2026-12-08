@@ -373,3 +373,4 @@ class MotorMultifaceta:
         if not ptr:
             raise ValueError(f"No se pudo cargar archivo .eng (formato o CRC32 inválido): '{ruta}'")
         return cls(_ptr=ptr)
+

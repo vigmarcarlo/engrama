@@ -13,7 +13,7 @@ use engrama_cortex::parche::muestrear_parches;
 use engrama_cortex::{
     BlanqueadorZca, CabezaResidual, CapaV1, CapaV2Dispersa, ConfigCabezaResidual,
     ConfigEnrutamiento, ConfigParche, ConfigV1, ConfigV2Dispersa, EnrutamientoGeometrico,
-    Imagen2D, ModoActivacion, ModoSpm, PiramideEspacial,
+    Imagen2D, ModoActivacion, ModoPooling, ModoSpm, PiramideEspacial, PoolEspacial,
 };
 
 // =============================================================================
@@ -333,50 +333,86 @@ pub struct CortexV2Handle {
 }
 
 impl CortexV2Handle {
-    fn extraer_descriptores(
+    fn extraer_descriptores_y_consenso(
         &self,
         imgs: &[Imagen2D],
         hilos: usize,
-    ) -> Vec<f32> {
+        calcular_consenso: bool,
+    ) -> (Vec<f32>, Vec<Vec<f32>>) {
         let v1 = self.v1.as_ref().expect("V1 no entrenada");
         let v2_opt = self.v2.as_ref();
+        let router_opt = if calcular_consenso {
+            self.router.as_ref()
+        } else {
+            None
+        };
         let cfg_p = &self.cfg_parche;
         let spm_v1 = &self.spm_v1;
         let spm_v2 = &self.spm_v2;
         let dim = self.dim_feat;
+        let pool_v1 = PoolEspacial {
+            ventana: 2,
+            paso: 2,
+            modo: ModoPooling::HibridoMaxL2,
+        };
 
         let n = imgs.len();
         let h_eff = hilos.max(1).min(n.max(1));
         let bloque = (n + h_eff - 1) / h_eff;
 
-        let partes: Vec<Vec<f32>> = thread::scope(|s| {
+        let partes: Vec<(Vec<f32>, Vec<Vec<f32>>)> = thread::scope(|s| {
             let mut handles = Vec::with_capacity(h_eff);
             for chunk in imgs.chunks(bloque) {
                 handles.push(s.spawn(move || {
                     let mut out = Vec::with_capacity(chunk.len() * dim);
+                    let mut geo_out = if router_opt.is_some() {
+                        Vec::with_capacity(chunk.len())
+                    } else {
+                        Vec::new()
+                    };
                     for img in chunk {
                         let (mapa_v1, _) = v1.transformar(img, cfg_p);
                         if let Some(v2) = v2_opt {
-                            let (mapa_v2_pool, _) = v2.transformar_con_pool_hibrido(&mapa_v1);
-                            let desc =
-                                spm_v1.fusionar_multicapa_f32(&mapa_v1, spm_v2, &mapa_v2_pool, 0.85);
+                            let v1_pooled = if mapa_v1.alto >= 8 && mapa_v1.ancho >= 8 {
+                                pool_v1.aplicar(&mapa_v1)
+                            } else {
+                                mapa_v1.clone()
+                            };
+                            let (mapa_v2_pool, _) = v2.transformar_con_pool_hibrido(&v1_pooled);
+                            if let Some(router) = router_opt {
+                                geo_out.push(router.evaluar(&mapa_v2_pool).puntajes_consenso);
+                            }
+                            let mut desc =
+                                spm_v1.fusionar_multicapa_f32(&mapa_v1, spm_v2, &mapa_v2_pool, 1.0);
+                            for v in &mut desc {
+                                *v = v.max(0.0).sqrt();
+                            }
                             out.extend_from_slice(&desc);
                         } else {
-                            let desc = spm_v1.codificar_f32(&mapa_v1);
+                            let mut desc = spm_v1.codificar_f32(&mapa_v1);
+                            for v in &mut desc {
+                                *v = v.max(0.0).sqrt();
+                            }
                             out.extend_from_slice(&desc);
                         }
                     }
-                    out
+                    (out, geo_out)
                 }));
             }
             handles.into_iter().map(|h| h.join().unwrap()).collect()
         });
 
         let mut total = Vec::with_capacity(n * dim);
-        for p in partes {
+        let mut total_geo = Vec::new();
+        for (p, g) in partes {
             total.extend_from_slice(&p);
+            total_geo.extend(g);
         }
-        total
+        (total, total_geo)
+    }
+
+    fn extraer_descriptores(&self, imgs: &[Imagen2D], hilos: usize) -> Vec<f32> {
+        self.extraer_descriptores_y_consenso(imgs, hilos, false).0
     }
 }
 
@@ -394,21 +430,22 @@ pub extern "C" fn engrama_cortex_crear(
     lambda_ridge: f64,
     usar_enrutamiento: u8,
 ) -> *mut CortexV2Handle {
+    // Mantener paso: 1 en V1 siempre (aprovechando poda de fondo) para máxima resolución espacial
     let cfg_parche = ConfigParche {
         tamano_k: 6,
-        paso: if usar_v2 != 0 { 2 } else { 1 },
+        paso: 1,
         tau_fondo: 0.01,
         epsilon_lcn: 1e-4,
     };
     let spm_v1 = PiramideEspacial {
         niveles: vec![2],
         modo: ModoSpm::Promedio,
-        normalizar_l2: true,
+        normalizar_l2: false,
     };
     let spm_v2 = PiramideEspacial {
-        niveles: vec![1, 2],
+        niveles: vec![2],
         modo: ModoSpm::Promedio,
-        normalizar_l2: true,
+        normalizar_l2: false,
     };
     let handle = CortexV2Handle {
         alto,
@@ -489,8 +526,9 @@ pub unsafe extern "C" fn engrama_cortex_entrenar(
         hilos
     };
 
-    // 1. CapaV1 + ZCA + Polaridad Dual
-    let n_parches = (imgs_all.len() * 6).min(150_000).max(4_000);
+    let t_v1 = std::time::Instant::now();
+    // 1. CapaV1 + ZCA + K-Means Esférico paralelo (12 hilos) + Polaridad Dual
+    let n_parches = (imgs_all.len() * 2).min(60_000).max(4_000);
     let mut muestra_v1 = muestrear_parches(&imgs_all, None, &ctx.cfg_parche, n_parches, 42);
     let zca = BlanqueadorZca::ajustar(&muestra_v1, 0.008);
     zca.transformar_muestra(&mut muestra_v1);
@@ -505,15 +543,19 @@ pub unsafe extern "C" fn engrama_cortex_entrenar(
         modo: ModoActivacion::PolaridadDual { tau: 0.25 },
     });
     v1.zca = Some(zca);
-    v1.entrenar_diccionario(&muestra_v1, 1);
+    v1.entrenar_kmeans_esferico_paralelo(&muestra_v1, 6, 42, h_eff);
     drop(muestra_v1);
     let c1 = v1.canales_salida();
 
-    // 2. Opcional: CapaV2Dispersa (k-WTA + K-Means Esférico) + EnrutamientoGeometrico
+    // 2. Opcional: Pool Híbrido 2x2 -> CapaV2Dispersa (k-WTA + K-Means Esférico) + EnrutamientoGeometrico
     let mut dim_feat = ctx.spm_v1.dimension_salida(c1);
     if ctx.usar_v2 {
-        // Subconjunto representativo de mapas V1 para aprender diccionario V2 rápido en CPU
-        let n_sub_v2 = imgs_all.len().min(2_500);
+        let pool_v1 = PoolEspacial {
+            ventana: 2,
+            paso: 2,
+            modo: ModoPooling::HibridoMaxL2,
+        };
+        let n_sub_v2 = imgs_all.len().min(2_000);
         let paso_sub = (imgs_all.len() / n_sub_v2).max(1);
         let sub_imgs: Vec<&Imagen2D> = imgs_all.iter().step_by(paso_sub).take(n_sub_v2).collect();
         let cfg_p = ctx.cfg_parche;
@@ -523,7 +565,16 @@ pub unsafe extern "C" fn engrama_cortex_entrenar(
             let mut hs = Vec::new();
             for ch in sub_imgs.chunks(chunk_sz.max(1)) {
                 hs.push(s.spawn(move || {
-                    ch.iter().map(|im| v1_ref.transformar(im, &cfg_p).0).collect::<Vec<_>>()
+                    ch.iter()
+                        .map(|im| {
+                            let m1 = v1_ref.transformar(im, &cfg_p).0;
+                            if m1.alto >= 8 && m1.ancho >= 8 {
+                                pool_v1.aplicar(&m1)
+                            } else {
+                                m1
+                            }
+                        })
+                        .collect::<Vec<_>>()
                 }));
             }
             hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
@@ -573,13 +624,26 @@ pub unsafe extern "C" fn engrama_cortex_entrenar(
     ctx.v1 = Some(v1);
     ctx.dim_feat = dim_feat;
 
-    // 3. Extraer descriptores SPM y entrenar CabezaResidual
+    // 3. Extraer descriptores SPM, liberar imgs_all para mantener RAM < 3.3 GB y entrenar CG-Ridge
+    let t_ext = std::time::Instant::now();
     let feats = ctx.extraer_descriptores(&imgs_all, h_eff);
+    drop(imgs_all);
+    let t_ext_s = t_ext.elapsed().as_secs_f64();
     let mut cfg_res = ConfigCabezaResidual::default();
     cfg_res.lambda_ridge = ctx.lambda_ridge;
     cfg_res.num_hilos = h_eff;
     let mut cabeza = CabezaResidual::nueva(cfg_res);
-    cabeza.entrenar(&feats, dim_feat, &y_all);
+    let rep = cabeza.entrenar(&feats, dim_feat, &y_all);
+    if std::env::var("CORTEX_PROFILE").ok().as_deref() == Some("1") {
+        eprintln!(
+            "  [profile] v1+v2_dict={:.2}s | extract={:.2}s | ridge={:.2}s | residuo={:.2}s | dim={}",
+            t_v1.elapsed().as_secs_f64() - t_ext_s - rep.tiempo_ridge_s - rep.tiempo_residuo_s,
+            t_ext_s,
+            rep.tiempo_ridge_s,
+            rep.tiempo_residuo_s,
+            dim_feat
+        );
+    }
     ctx.cabeza = Some(cabeza);
 
     if !out_dim_feat.is_null() {
@@ -619,21 +683,87 @@ pub unsafe extern "C" fn engrama_cortex_evaluar(
     let y_slice = slice::from_raw_parts(y_test, n_test);
 
     let imgs = construir_imagenes(x_slice, n_test, ctx.alto, ctx.ancho, ctx.canales);
-    let feats = ctx.extraer_descriptores(&imgs, h_eff);
-    let (_acc_r, acc_res, _) = cabeza.evaluar(&feats, y_slice);
+    let usar_geo = ctx.router.is_some();
+    let (feats, geo_orig) = ctx.extraer_descriptores_y_consenso(&imgs, h_eff, usar_geo);
+
+    let (_scores_r, scores_res) = cabeza.puntuar_lote(&feats);
+    let k_cls = cabeza.num_clases;
+
+    // Evaluar estándar (modulando logits con EnrutamientoGeometrico si está activo)
+    let mut aciertos_std = 0usize;
+    let mut logits_std_final = Vec::with_capacity(scores_res.len());
+    for i in 0..n_test {
+        let fila: Vec<f32> = scores_res[i * k_cls..(i + 1) * k_cls]
+            .iter()
+            .map(|&v| v as f32)
+            .collect();
+        let modulados = if let Some(ref router) = ctx.router {
+            let res_geo = engrama_cortex::ResultadoEnrutamiento {
+                puntajes_consenso: geo_orig[i].clone(),
+                dispersiones_sigma: Vec::new(),
+                min_dispersion: 0.0,
+                anomalia_estructural: false,
+                mejor_clase_geo: 0,
+            };
+            router.modular_logits(&fila, &res_geo)
+        } else {
+            fila
+        };
+        let pred = modulados
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(c, _)| c)
+            .unwrap_or(0);
+        if pred == y_slice[i] as usize {
+            aciertos_std += 1;
+        }
+        logits_std_final.extend_from_slice(&modulados);
+    }
+    let acc_std = aciertos_std as f32 / (n_test as f32);
     if !out_acc_estandar.is_null() {
-        *out_acc_estandar = acc_res as f32;
+        *out_acc_estandar = acc_std;
     }
 
     if flip_tta != 0 {
         let flips: Vec<Imagen2D> = imgs.iter().map(|im| im.voltear_horizontal()).collect();
-        let feats_flip = ctx.extraer_descriptores(&flips, h_eff);
-        let (_tta_r, tta_res) = cabeza.evaluar_tta(&feats, &feats_flip, y_slice);
+        let (feats_flip, geo_flip) = ctx.extraer_descriptores_y_consenso(&flips, h_eff, usar_geo);
+        let (_sr_f, scores_res_f) = cabeza.puntuar_lote(&feats_flip);
+        let mut aciertos_tta = 0usize;
+        for i in 0..n_test {
+            let fila_f: Vec<f32> = scores_res_f[i * k_cls..(i + 1) * k_cls]
+                .iter()
+                .map(|&v| v as f32)
+                .collect();
+            let mod_f = if let Some(ref router) = ctx.router {
+                let res_geo = engrama_cortex::ResultadoEnrutamiento {
+                    puntajes_consenso: geo_flip[i].clone(),
+                    dispersiones_sigma: Vec::new(),
+                    min_dispersion: 0.0,
+                    anomalia_estructural: false,
+                    mejor_clase_geo: 0,
+                };
+                router.modular_logits(&fila_f, &res_geo)
+            } else {
+                fila_f
+            };
+            let base = i * k_cls;
+            let pred = (0..k_cls)
+                .max_by(|&a, &b| {
+                    let sa = 0.5 * (logits_std_final[base + a] + mod_f[a]);
+                    let sb = 0.5 * (logits_std_final[base + b] + mod_f[b]);
+                    sa.total_cmp(&sb)
+                })
+                .unwrap_or(0);
+            if pred == y_slice[i] as usize {
+                aciertos_tta += 1;
+            }
+        }
         if !out_acc_tta.is_null() {
-            *out_acc_tta = tta_res as f32;
+            *out_acc_tta = aciertos_tta as f32 / (n_test as f32);
         }
     } else if !out_acc_tta.is_null() {
-        *out_acc_tta = acc_res as f32;
+        *out_acc_tta = acc_std;
     }
     0
 }

@@ -132,6 +132,17 @@ pub struct ConfigV1 {
     pub modo: ModoActivacion,
 }
 
+impl ConfigV1 {
+    /// Número de canales de salida según `ModoActivacion` (`2 * max_prototipos` en `PolaridadDual`).
+    #[inline]
+    pub fn canales_salida(&self) -> usize {
+        match self.modo {
+            ModoActivacion::PolaridadDual { .. } => self.max_prototipos * 2,
+            _ => self.max_prototipos,
+        }
+    }
+}
+
 impl Default for ConfigV1 {
     fn default() -> Self {
         Self {
@@ -157,6 +168,10 @@ pub struct CapaV1 {
     /// Pesos de modulación *top-down* por prototipo (1.0 por defecto).
     pub utilidades: Vec<f32>,
     pub zca: Option<BlanqueadorZca>,
+    /// Matriz fusionada offline $W_{\text{eff}} = W_{\text{proto}} \cdot M_{\text{ZCA}}$ (normalizada por fila)
+    /// para ejecutar una única proyección lineal AVX2 en `transformar`.
+    prototipos_eff: Option<Vec<f32>>,
+    sesgos_eff: Vec<f32>,
 }
 
 impl CapaV1 {
@@ -170,7 +185,54 @@ impl CapaV1 {
             frecuencias: Vec::with_capacity(config.max_prototipos),
             utilidades: Vec::with_capacity(config.max_prototipos),
             zca: None,
+            prototipos_eff: None,
+            sesgos_eff: Vec::new(),
         }
+    }
+
+    /// Precalcula offline la fusión exacta $W_{\text{eff}} = W_{\text{proto}} \cdot M_{\text{ZCA}}$
+    /// y los sesgos $b_{\text{eff}} = -W_{\text{eff}} \mu_{\text{ZCA}}$, eliminando el costo
+    /// de multiplicar por `M_ZCA` en cada parche durante `transformar`.
+    pub fn fusionar_zca(&mut self) {
+        let Some(ref zca) = self.zca else {
+            self.prototipos_eff = None;
+            self.sesgos_eff.clear();
+            return;
+        };
+        let m = self.num_prototipos();
+        let d = self.dim_parche;
+        if m == 0 || zca.dim != d {
+            return;
+        }
+        let mut w_eff = vec![0.0f32; m * d];
+        let mut b_eff = vec![0.0f32; m];
+        for i in 0..m {
+            let p_row = &self.prototipos[i * d..(i + 1) * d];
+            let dst = &mut w_eff[i * d..(i + 1) * d];
+            // dst[j] = sum_k p_row[k] * zca.matriz_w[k * d + j]
+            for k in 0..d {
+                let pk = p_row[k];
+                let z_row = &zca.matriz_w[k * d..(k + 1) * d];
+                for j in 0..d {
+                    dst[j] += pk * z_row[j];
+                }
+            }
+            // Normalizar cada fila de W_eff para mantener escala coseno estable con `tau`
+            let norm_sq: f32 = dst.iter().map(|v| v * v).sum();
+            let inv = if norm_sq > 1e-12 {
+                1.0 / norm_sq.sqrt()
+            } else {
+                1.0
+            };
+            let mut bias = 0.0f32;
+            for j in 0..d {
+                dst[j] *= inv;
+                bias -= dst[j] * zca.media[j];
+            }
+            b_eff[i] = bias;
+        }
+        self.prototipos_eff = Some(w_eff);
+        self.sesgos_eff = b_eff;
     }
 
     #[inline]
@@ -198,6 +260,96 @@ impl CapaV1 {
                 self.aprender_parche(p);
             }
         }
+    }
+
+    /// Entrena el diccionario `V1` con **K-Means Esférico** paralelo (`std::thread::scope`)
+    /// sobre parches ya blanqueados y normalizados ($L_2 = 1$). 0 backprop, >10× más rápido en CPU.
+    pub fn entrenar_kmeans_esferico_paralelo(
+        &mut self,
+        muestra: &[Vec<f32>],
+        iteraciones: usize,
+        semilla: u64,
+        hilos: usize,
+    ) {
+        if muestra.is_empty() {
+            return;
+        }
+        let m = self.config.max_prototipos.min(muestra.len()).max(1);
+        let d = self.dim_parche;
+        let mut rng = RngLigero::nuevo(semilla);
+
+        let mut centroides = vec![0.0f32; m * d];
+        for c in 0..m {
+            let idx = rng.rango_usize(muestra.len());
+            centroides[c * d..(c + 1) * d].copy_from_slice(&muestra[idx]);
+        }
+
+        let h_eff = hilos.max(1).min(muestra.len());
+        let bloque = (muestra.len() + h_eff - 1) / h_eff;
+
+        for iter in 0..iteraciones.max(1) {
+            let cent_ref = &centroides;
+            let partes: Vec<(Vec<f32>, Vec<usize>)> = std::thread::scope(|s| {
+                let mut hs = Vec::with_capacity(h_eff);
+                for chunk in muestra.chunks(bloque) {
+                    hs.push(s.spawn(move || {
+                        let mut sumas = vec![0.0f32; m * d];
+                        let mut cuentas = vec![0usize; m];
+                        for p in chunk {
+                            let mut best_c = 0usize;
+                            let mut best_dot = f32::NEG_INFINITY;
+                            for c in 0..m {
+                                let v = dot(p, &cent_ref[c * d..(c + 1) * d]);
+                                if v > best_dot {
+                                    best_dot = v;
+                                    best_c = c;
+                                }
+                            }
+                            cuentas[best_c] += 1;
+                            let dst = &mut sumas[best_c * d..(best_c + 1) * d];
+                            for i in 0..d {
+                                dst[i] += p[i];
+                            }
+                        }
+                        (sumas, cuentas)
+                    }));
+                }
+                hs.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+
+            let mut sumas_g = vec![0.0f32; m * d];
+            let mut cuentas_g = vec![0usize; m];
+            for (s_loc, c_loc) in partes {
+                for i in 0..sumas_g.len() {
+                    sumas_g[i] += s_loc[i];
+                }
+                for c in 0..m {
+                    cuentas_g[c] += c_loc[c];
+                }
+            }
+
+            for c in 0..m {
+                let dst = &mut centroides[c * d..(c + 1) * d];
+                if cuentas_g[c] == 0 {
+                    let idx = (c * 31 + iter * 13) % muestra.len();
+                    dst.copy_from_slice(&muestra[idx]);
+                } else {
+                    let src = &sumas_g[c * d..(c + 1) * d];
+                    let norm_sq: f32 = src.iter().map(|v| v * v).sum();
+                    if norm_sq > 1e-12 {
+                        let inv = 1.0 / norm_sq.sqrt();
+                        for i in 0..d {
+                            dst[i] = src[i] * inv;
+                        }
+                    }
+                }
+            }
+        }
+
+        self.prototipos = centroides;
+        self.pesos = vec![1.0; m];
+        self.frecuencias = vec![1.0 / (m as f32); m];
+        self.utilidades = vec![1.0; m];
     }
 
     fn aprender_parche(&mut self, parche: &[f32]) {
@@ -306,14 +458,20 @@ impl CapaV1 {
         let out_h = (img.alto - k) / paso + 1;
         let out_w = (img.ancho - k) / paso + 1;
 
+        let d = self.dim_parche;
         let mut datos = vec![0.0f32; out_h * out_w * c_out];
-        let mut buf = vec![0.0f32; self.dim_parche];
-        let mut tmp_zca = vec![0.0f32; self.dim_parche];
+        let mut buf = vec![0.0f32; d];
+        let mut tmp_zca = vec![0.0f32; d];
         let mut stats = EstadisticasPoda {
             total: out_h * out_w,
             activos: 0,
             podados: 0,
         };
+
+        let max_p = out_h * out_w;
+        let mut parches_activos: Vec<f32> = Vec::with_capacity(max_p * d);
+        let mut pos_activas: Vec<usize> = Vec::with_capacity(max_p);
+        let usar_fusion = self.prototipos_eff.is_some();
 
         for fy in 0..out_h {
             let y0 = fy * paso;
@@ -323,47 +481,117 @@ impl CapaV1 {
                     stats.podados += 1;
                     continue;
                 }
-                if let Some(ref zca) = self.zca {
-                    if !zca.aplicar_en_sitio(&mut buf, &mut tmp_zca) {
-                        stats.podados += 1;
-                        continue;
+                if !usar_fusion {
+                    if let Some(ref zca) = self.zca {
+                        if !zca.aplicar_en_sitio(&mut buf, &mut tmp_zca) {
+                            stats.podados += 1;
+                            continue;
+                        }
                     }
                 }
                 stats.activos += 1;
-                let base_out = (fy * out_w + fx) * c_out;
+                pos_activas.push((fy * out_w + fx) * c_out);
+                parches_activos.extend_from_slice(&buf);
+            }
+        }
+
+        // Proyección única en bloques de 4 parches (usando W_eff = W_proto * M_ZCA si está fusionada)
+        let w_mat: &[f32] = self
+            .prototipos_eff
+            .as_deref()
+            .unwrap_or(&self.prototipos);
+        let sesgos: Option<&[f32]> = if usar_fusion {
+            Some(&self.sesgos_eff)
+        } else {
+            None
+        };
+
+        let n_act = pos_activas.len();
+        let mut p_idx = 0usize;
+        while p_idx + 4 <= n_act {
+            let p0 = &parches_activos[p_idx * d..(p_idx + 1) * d];
+            let p1 = &parches_activos[(p_idx + 1) * d..(p_idx + 2) * d];
+            let p2 = &parches_activos[(p_idx + 2) * d..(p_idx + 3) * d];
+            let p3 = &parches_activos[(p_idx + 3) * d..(p_idx + 4) * d];
+            let b0 = pos_activas[p_idx];
+            let b1 = pos_activas[p_idx + 1];
+            let b2 = pos_activas[p_idx + 2];
+            let b3 = pos_activas[p_idx + 3];
+
+            for m in 0..n_proto {
+                let w = &w_mat[m * d..(m + 1) * d];
+                let u = self.utilidades[m];
+                let bm = sesgos.map_or(0.0, |sb| sb[m]);
+                let c0 = dot(p0, w) + bm;
+                let c1 = dot(p1, w) + bm;
+                let c2 = dot(p2, w) + bm;
+                let c3 = dot(p3, w) + bm;
                 match self.config.modo {
                     ModoActivacion::SoftThreshold { tau } => {
-                        for m in 0..n_proto {
-                            let act = (dot(&buf, self.prototipo(m)) - tau).max(0.0);
-                            if act > 0.0 {
-                                datos[base_out + m] = act * self.utilidades[m];
-                            }
-                        }
+                        datos[b0 + m] = (c0 - tau).max(0.0) * u;
+                        datos[b1 + m] = (c1 - tau).max(0.0) * u;
+                        datos[b2 + m] = (c2 - tau).max(0.0) * u;
+                        datos[b3 + m] = (c3 - tau).max(0.0) * u;
                     }
                     ModoActivacion::SoftThresholdAbs { tau } => {
-                        for m in 0..n_proto {
-                            let act = (dot(&buf, self.prototipo(m)).abs() - tau).max(0.0);
-                            if act > 0.0 {
-                                datos[base_out + m] = act * self.utilidades[m];
-                            }
-                        }
+                        datos[b0 + m] = (c0.abs() - tau).max(0.0) * u;
+                        datos[b1 + m] = (c1.abs() - tau).max(0.0) * u;
+                        datos[b2 + m] = (c2.abs() - tau).max(0.0) * u;
+                        datos[b3 + m] = (c3.abs() - tau).max(0.0) * u;
                     }
                     ModoActivacion::PolaridadDual { tau } => {
-                        for m in 0..n_proto {
-                            let d = dot(&buf, self.prototipo(m));
-                            let u = self.utilidades[m];
-                            let pos = (d - tau).max(0.0);
-                            if pos > 0.0 {
-                                datos[base_out + 2 * m] = pos * u;
-                            }
-                            let neg = (-d - tau).max(0.0);
-                            if neg > 0.0 {
-                                datos[base_out + 2 * m + 1] = neg * u;
-                            }
+                        datos[b0 + 2 * m] = (c0 - tau).max(0.0) * u;
+                        datos[b0 + 2 * m + 1] = (-c0 - tau).max(0.0) * u;
+                        datos[b1 + 2 * m] = (c1 - tau).max(0.0) * u;
+                        datos[b1 + 2 * m + 1] = (-c1 - tau).max(0.0) * u;
+                        datos[b2 + 2 * m] = (c2 - tau).max(0.0) * u;
+                        datos[b2 + 2 * m + 1] = (-c2 - tau).max(0.0) * u;
+                        datos[b3 + 2 * m] = (c3 - tau).max(0.0) * u;
+                        datos[b3 + 2 * m + 1] = (-c3 - tau).max(0.0) * u;
+                    }
+                }
+            }
+            p_idx += 4;
+        }
+        while p_idx < n_act {
+            let p0 = &parches_activos[p_idx * d..(p_idx + 1) * d];
+            let base_out = pos_activas[p_idx];
+            match self.config.modo {
+                ModoActivacion::SoftThreshold { tau } => {
+                    for m in 0..n_proto {
+                        let bm = sesgos.map_or(0.0, |sb| sb[m]);
+                        let act = (dot(p0, &w_mat[m * d..(m + 1) * d]) + bm - tau).max(0.0);
+                        if act > 0.0 {
+                            datos[base_out + m] = act * self.utilidades[m];
+                        }
+                    }
+                }
+                ModoActivacion::SoftThresholdAbs { tau } => {
+                    for m in 0..n_proto {
+                        let bm = sesgos.map_or(0.0, |sb| sb[m]);
+                        let act = ((dot(p0, &w_mat[m * d..(m + 1) * d]) + bm).abs() - tau).max(0.0);
+                        if act > 0.0 {
+                            datos[base_out + m] = act * self.utilidades[m];
+                        }
+                    }
+                }
+                ModoActivacion::PolaridadDual { tau } => {
+                    for m in 0..n_proto {
+                        let bm = sesgos.map_or(0.0, |sb| sb[m]);
+                        let v = dot(p0, &w_mat[m * d..(m + 1) * d]) + bm;
+                        let u = self.utilidades[m];
+                        let pos = (v - tau).max(0.0);
+                        if pos > 0.0 {
+                            datos[base_out + 2 * m] = pos * u;
+                        }
+                        let neg = (-v - tau).max(0.0);
+                        if neg > 0.0 {
+                            datos[base_out + 2 * m + 1] = neg * u;
                         }
                     }
                 }
             }
+            p_idx += 1;
         }
 
         (
@@ -688,8 +916,28 @@ impl CapaV2 {
 
 #[inline]
 fn dot(a: &[f32], b: &[f32]) -> f32 {
-    let mut acc = 0.0f32;
-    for (x, y) in a.iter().zip(b.iter()) {
+    let mut s0 = 0.0f32;
+    let mut s1 = 0.0f32;
+    let mut s2 = 0.0f32;
+    let mut s3 = 0.0f32;
+    let mut s4 = 0.0f32;
+    let mut s5 = 0.0f32;
+    let mut s6 = 0.0f32;
+    let mut s7 = 0.0f32;
+    let mut ca = a.chunks_exact(8);
+    let mut cb = b.chunks_exact(8);
+    for (xa, xb) in ca.by_ref().zip(cb.by_ref()) {
+        s0 += xa[0] * xb[0];
+        s1 += xa[1] * xb[1];
+        s2 += xa[2] * xb[2];
+        s3 += xa[3] * xb[3];
+        s4 += xa[4] * xb[4];
+        s5 += xa[5] * xb[5];
+        s6 += xa[6] * xb[6];
+        s7 += xa[7] * xb[7];
+    }
+    let mut acc = ((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7));
+    for (&x, &y) in ca.remainder().iter().zip(cb.remainder().iter()) {
         acc += x * y;
     }
     acc

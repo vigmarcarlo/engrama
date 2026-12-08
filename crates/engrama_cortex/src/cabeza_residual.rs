@@ -143,87 +143,226 @@ impl CabezaResidual {
             *m *= inv_n;
         }
 
-        let tam_bloque = (n + hilos - 1) / hilos;
         let media_ref = &self.media;
         let inv_std_ref = &self.inv_std;
         let media_y_f32: Vec<f32> = media_y.iter().map(|&v| v as f32).collect();
         let media_y_ref = &media_y_f32;
 
-        // Acumular Gram G = X_std^T X_std en f32 por hilo (2×-4× más rápido en caché y SIMD)
-        let mut partes = Vec::with_capacity(hilos);
-        thread::scope(|s| {
+        // ---------------------------------------------------------------------
+        // Solucionador CG-Ridge matricial-libre paralelo (0 MB Gram D×D):
+        // Resuelve (X_std^T X_std + lambda * I) W = X_std^T (Y - media_y)
+        // para las k_cls clases simultáneamente en una sola pasada sobre x_f32 por iteración.
+        // ---------------------------------------------------------------------
+        let tam_bloque = (n + hilos - 1) / hilos;
+
+        // 1a. Calcular RHS B = X_std^T (Y - media_y) en paralelo (layout C × dim)
+        let partes_b: Vec<(Vec<f64>, Vec<f64>)> = thread::scope(|s| {
             let mut handles = Vec::with_capacity(hilos);
-            for b in 0..hilos {
-                let ini = b * tam_bloque;
+            for h in 0..hilos {
+                let ini = h * tam_bloque;
                 let fin = (ini + tam_bloque).min(n);
                 if ini >= fin {
                     continue;
                 }
                 handles.push(s.spawn(move || {
-                    let mut g_loc = vec![0.0f32; dim * dim];
-                    let mut b_loc = vec![0.0f64; dim * k_cls];
-                    let mut z = vec![0.0f32; dim];
+                    let mut b_raw = vec![0.0f64; k_cls * dim];
+                    let mut sum_yc = vec![0.0f64; k_cls];
                     for i in ini..fin {
-                        let fila = &x_f32[i * dim..(i + 1) * dim];
-                        for j in 0..dim {
-                            z[j] = (fila[j] - media_ref[j]) * inv_std_ref[j];
-                        }
+                        let x = &x_f32[i * dim..(i + 1) * dim];
                         let lbl = y[i] as usize;
-                        for r in 0..dim {
-                            let zr = z[r];
-                            let row_g = &mut g_loc[r * dim + r..(r + 1) * dim];
-                            let z_tail = &z[r..dim];
-                            for (dst, &zc) in row_g.iter_mut().zip(z_tail.iter()) {
-                                *dst += zr * zc;
-                            }
-                            let zr64 = zr as f64;
-                            let base_b = r * k_cls;
-                            for c in 0..k_cls {
-                                let yc = (if c == lbl { 1.0f32 } else { 0.0f32 } - media_y_ref[c]) as f64;
-                                b_loc[base_b + c] += zr64 * yc;
+                        for c in 0..k_cls {
+                            let yc = (if c == lbl { 1.0f32 } else { 0.0f32 } - media_y_ref[c]) as f64;
+                            sum_yc[c] += yc;
+                            let dst = &mut b_raw[c * dim..(c + 1) * dim];
+                            for j in 0..dim {
+                                dst[j] += yc * (x[j] as f64);
                             }
                         }
                     }
-                    (g_loc, b_loc)
+                    (b_raw, sum_yc)
                 }));
             }
-            for h in handles {
-                partes.push(h.join().expect("hilo Gram Ridge falló"));
-            }
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
         });
 
-        let mut gram = vec![0.0f64; dim * dim];
-        let mut rhs = vec![0.0f64; dim * k_cls];
-        for (g_l, b_l) in partes {
-            for r in 0..dim {
-                let base_g = r * dim;
-                for c in r..dim {
-                    gram[base_g + c] += g_l[base_g + c] as f64;
-                }
+        let mut rhs_c = vec![0.0f64; k_cls * dim];
+        let mut sum_yc_tot = vec![0.0f64; k_cls];
+        for (b_l, sy_l) in partes_b {
+            for i in 0..rhs_c.len() {
+                rhs_c[i] += b_l[i];
             }
-            for i in 0..rhs.len() {
-                rhs[i] += b_l[i];
+            for c in 0..k_cls {
+                sum_yc_tot[c] += sy_l[c];
             }
         }
-        for r in 0..dim {
-            gram[r * dim + r] += self.config.lambda_ridge;
-            for c in (r + 1)..dim {
-                let v = gram[r * dim + c];
-                gram[c * dim + r] = v;
+        for c in 0..k_cls {
+            let sy = sum_yc_tot[c];
+            let base = c * dim;
+            for j in 0..dim {
+                rhs_c[base + j] = (inv_std_ref[j] as f64)
+                    * (rhs_c[base + j] - (media_ref[j] as f64) * sy);
             }
         }
 
-        let l = cholesky_lower(&gram, dim).expect("Cholesky falló en CabezaResidual");
-        let mut pesos_w = vec![0.0f64; dim * k_cls];
-        let mut col_b = vec![0.0f64; dim];
-        let mut col_x = vec![0.0f64; dim];
+        // 1b. Gradiente Conjugado paralelo sobre las k_cls clases simultáneamente
+        let mut w_c = vec![0.0f64; k_cls * dim];
+        let mut r_c = rhs_c.clone();
+        let mut p_c = rhs_c.clone();
+        let mut rz_old = vec![0.0f64; k_cls];
+        let mut tol_sq = vec![0.0f64; k_cls];
+        let mut activa = vec![true; k_cls];
         for c in 0..k_cls {
-            for r in 0..dim {
-                col_b[r] = rhs[r * k_cls + c];
+            let base = c * dim;
+            let mut s = 0.0f64;
+            for j in 0..dim {
+                let v = r_c[base + j];
+                s += v * v;
             }
-            resolver_cholesky(&l, dim, &col_b, &mut col_x);
+            rz_old[c] = s;
+            tol_sq[c] = (s * 1e-8).max(1e-18); // ||r|| / ||b|| < 1e-4
+            if s <= tol_sq[c] {
+                activa[c] = false;
+            }
+        }
+
+        let max_iter = 64usize;
+        let lam = self.config.lambda_ridge;
+        let mut p_tilde = vec![0.0f32; k_cls * dim];
+        let mut s_shift = vec![0.0f32; k_cls];
+
+        for _iter in 0..max_iter {
+            let clases_activas: Vec<usize> = (0..k_cls).filter(|&c| activa[c]).collect();
+            if clases_activas.is_empty() {
+                break;
+            }
+            let n_act = clases_activas.len();
+
+            // Precalcular p_tilde = p * inv_std y desplazamiento s = dot(media, p_tilde)
+            for (ai, &c) in clases_activas.iter().enumerate() {
+                let base_p = c * dim;
+                let base_t = ai * dim;
+                let mut sh = 0.0f64;
+                for j in 0..dim {
+                    let pt = (p_c[base_p + j] as f32) * inv_std_ref[j];
+                    p_tilde[base_t + j] = pt;
+                    sh += (media_ref[j] as f64) * (pt as f64);
+                }
+                s_shift[ai] = sh as f32;
+            }
+
+            let pt_ref = &p_tilde[..n_act * dim];
+            let sh_ref = &s_shift[..n_act];
+
+            // Una sola pasada streaming paralela sobre x_f32 para v = X_std p y g = X^T v (acumulado en f64)
+            let partes_ap: Vec<(Vec<f64>, Vec<f64>)> = thread::scope(|s| {
+                let mut handles = Vec::with_capacity(hilos);
+                for h in 0..hilos {
+                    let ini = h * tam_bloque;
+                    let fin = (ini + tam_bloque).min(n);
+                    if ini >= fin {
+                        continue;
+                    }
+                    handles.push(s.spawn(move || {
+                        let mut g_loc = vec![0.0f64; n_act * dim];
+                        let mut sv_loc = vec![0.0f64; n_act];
+                        for i in ini..fin {
+                            let x = &x_f32[i * dim..(i + 1) * dim];
+                            for ai in 0..n_act {
+                                let pt = &pt_ref[ai * dim..(ai + 1) * dim];
+                                // Producto punto desenrollado ×8 (AVX2/FMA)
+                                let mut s0 = 0.0f32;
+                                let mut s1 = 0.0f32;
+                                let mut s2 = 0.0f32;
+                                let mut s3 = 0.0f32;
+                                let mut s4 = 0.0f32;
+                                let mut s5 = 0.0f32;
+                                let mut s6 = 0.0f32;
+                                let mut s7 = 0.0f32;
+                                let mut cx = x.chunks_exact(8);
+                                let mut cp = pt.chunks_exact(8);
+                                for (xx, pp) in cx.by_ref().zip(cp.by_ref()) {
+                                    s0 += xx[0] * pp[0];
+                                    s1 += xx[1] * pp[1];
+                                    s2 += xx[2] * pp[2];
+                                    s3 += xx[3] * pp[3];
+                                    s4 += xx[4] * pp[4];
+                                    s5 += xx[5] * pp[5];
+                                    s6 += xx[6] * pp[6];
+                                    s7 += xx[7] * pp[7];
+                                }
+                                let mut d = ((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7));
+                                for (&xx, &pp) in cx.remainder().iter().zip(cp.remainder().iter()) {
+                                    d += xx * pp;
+                                }
+                                let v64 = (d as f64) - (sh_ref[ai] as f64);
+                                sv_loc[ai] += v64;
+                                let dst = &mut g_loc[ai * dim..(ai + 1) * dim];
+                                for j in 0..dim {
+                                    dst[j] += v64 * (x[j] as f64);
+                                }
+                            }
+                        }
+                        (g_loc, sv_loc)
+                    }));
+                }
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+
+            let mut g_tot = vec![0.0f64; n_act * dim];
+            let mut sv_tot = vec![0.0f64; n_act];
+            for (g_l, sv_l) in partes_ap {
+                for i in 0..g_tot.len() {
+                    g_tot[i] += g_l[i];
+                }
+                for ai in 0..n_act {
+                    sv_tot[ai] += sv_l[ai];
+                }
+            }
+
+            // Paso de actualización CG en f64 por clase activa
+            for (ai, &c) in clases_activas.iter().enumerate() {
+                let base_c = c * dim;
+                let base_g = ai * dim;
+                let sv = sv_tot[ai];
+                let mut p_ap = 0.0f64;
+                let mut ap_col = vec![0.0f64; dim];
+                for j in 0..dim {
+                    let ap_j = (inv_std_ref[j] as f64)
+                        * (g_tot[base_g + j] - (media_ref[j] as f64) * sv)
+                        + lam * p_c[base_c + j];
+                    ap_col[j] = ap_j;
+                    p_ap += p_c[base_c + j] * ap_j;
+                }
+                if p_ap <= 1e-18 {
+                    activa[c] = false;
+                    continue;
+                }
+                let alpha = rz_old[c] / p_ap;
+                let mut rz_new = 0.0f64;
+                for j in 0..dim {
+                    w_c[base_c + j] += alpha * p_c[base_c + j];
+                    let rj = r_c[base_c + j] - alpha * ap_col[j];
+                    r_c[base_c + j] = rj;
+                    rz_new += rj * rj;
+                }
+                if rz_new <= tol_sq[c] {
+                    activa[c] = false;
+                } else {
+                    let beta = rz_new / rz_old[c];
+                    for j in 0..dim {
+                        p_c[base_c + j] = r_c[base_c + j] + beta * p_c[base_c + j];
+                    }
+                    rz_old[c] = rz_new;
+                }
+            }
+        }
+
+        // Transponer w_c (k_cls × dim) a pesos_w (dim × k_cls)
+        let mut pesos_w = vec![0.0f64; dim * k_cls];
+        for c in 0..k_cls {
+            let base = c * dim;
             for r in 0..dim {
-                pesos_w[r * k_cls + c] = col_x[r];
+                pesos_w[r * k_cls + c] = w_c[base + r];
             }
         }
         self.pesos_w = pesos_w;
@@ -725,6 +864,7 @@ fn normalizar_l2(v: &mut [f64]) {
     }
 }
 
+#[allow(dead_code)]
 fn cholesky_lower(a: &[f64], d: usize) -> Option<Vec<f64>> {
     let mut l = vec![0.0f64; d * d];
     for i in 0..d {
@@ -746,6 +886,7 @@ fn cholesky_lower(a: &[f64], d: usize) -> Option<Vec<f64>> {
     Some(l)
 }
 
+#[allow(dead_code)]
 fn resolver_cholesky(l: &[f64], d: usize, b: &[f64], out: &mut [f64]) {
     let mut z = vec![0.0f64; d];
     for i in 0..d {

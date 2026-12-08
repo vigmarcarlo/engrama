@@ -133,3 +133,19 @@ cd ../engrama_cortex && cargo run --release --example exp_cifar10_cortex
 cargo run --release --example exp_cifar10_cortex_full
 ```
 
+
+---
+
+## 7. Hito `engrama_cortex v0.2.1` (`CapaV2Dispersa` + `EnrutamientoGeometrico` + `CG-Ridge`)
+
+**Tag Git:** `v0.2.1-cortex-cgridge`  
+**Configuración oficial (`benchmarks/cortex/bench_cifar10_v2.py`):** escala única `V1(512f, paso=1, L2-ZCA)` + `Pool Híbrido 2×2` + `CapaV2Dispersa(256c, k-WTA=24)` + `EnrutamientoGeometrico::modular_logits` + `Hellinger` ($\sqrt{\cdot}$) + `CG-Ridge` matricial-libre (`f64` acumulación, `0 MB` matriz de Gram) sobre `CIFAR-10` completo (`50k×1` train / `10k` test, CPU 12 hilos, `0` GPU, `0` backprop):
+
+| Versión | Vistas Train | `dim` | Acc Estándar | Flip TTA | `ridge` CPU | Train Total | RAM pico |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `v0.1.0` (Solo V1 + Cholesky) | `50k×2` (`100k`) | `4,096` | `73.87%` | `74.87%` | `~45 s` | `~180 s` | `3.61 GB` |
+| `v0.2.1` (`V1+V2+Enrut` + Cholesky) | `50k×1` (`50k`) | `6,144` | `74.76%` | `75.96%` | `121.19 s` | `260.7 s` | `3.25 GB` |
+| **`v0.2.1` Oficial (`V1+V2+Enrut` + `CG-Ridge`)** | **`50k×1` (`50k`)** | **`6,144`** | **`74.32%`** | **`75.31%`** | **`15.64 s`** | **`156.9 s`** | **`3.20 GB`** |
+
+* **Desglose CPU `v0.2.1` (`156.9 s`):** `v1+v2_dict = 11.24 s` | `extract = 123.82 s` | `ridge (CG) = 15.64 s` | `residuo = 5.82 s`.
+* **Avance neto:** supera `v0.1.0` (`75.31%` vs `74.87%`) usando la mitad de vistas de entrenamiento, reduce la RAM pico a `3.20 GB` y acelera `ridge` en **`~7.7×`** sin materializar la matriz de Gram $D \times D$.

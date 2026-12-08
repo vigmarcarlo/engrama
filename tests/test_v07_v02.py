@@ -153,3 +153,4 @@ if __name__ == "__main__":
     test_llm_bridge_latencia_y_filtro_ood()
     test_cortex_v2_pipeline_sintetico()
     print("\nTodos los tests de integración Python + Rust (v0.7/v0.2) pasaron al 100%.")
+

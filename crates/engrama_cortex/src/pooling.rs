@@ -37,6 +37,16 @@ impl PoolEspacial {
         let out_w = (mapa.ancho.saturating_sub(v)) / paso + 1;
         let c = mapa.canales;
         let mut datos = vec![0.0f32; out_h * out_w * c];
+        let mut max_buf = if self.modo == ModoPooling::HibridoMaxL2 {
+            vec![0.0f32; c]
+        } else {
+            Vec::new()
+        };
+        let mut sq_buf = if self.modo == ModoPooling::HibridoMaxL2 {
+            vec![0.0f32; c]
+        } else {
+            Vec::new()
+        };
 
         for oy in 0..out_h {
             let y0 = oy * paso;
@@ -117,8 +127,8 @@ impl PoolEspacial {
                         }
                     }
                     ModoPooling::HibridoMaxL2 => {
-                        let mut max_buf = vec![0.0f32; c];
-                        let mut sq_buf = vec![0.0f32; c];
+                        max_buf.fill(0.0);
+                        sq_buf.fill(0.0);
                         for dy in 0..v {
                             let y = y0 + dy;
                             if y >= mapa.alto {
@@ -250,6 +260,7 @@ impl PiramideEspacial {
     pub fn codificar_f32(&self, mapa: &MapaActivacion) -> Vec<f32> {
         let c = mapa.canales;
         let mut salida = Vec::with_capacity(self.dimension_salida(c));
+        let mut acc = vec![0.0f32; c];
 
         for &grid in &self.niveles {
             for gy in 0..grid {
@@ -263,7 +274,7 @@ impl PiramideEspacial {
                         .max(x_ini + 1)
                         .min(mapa.ancho);
 
-                    let mut acc = vec![0.0f32; c];
+                    acc.fill(0.0);
                     let mut n_celdas = 0usize;
                     for y in y_ini..y_fin {
                         for x in x_ini..x_fin {

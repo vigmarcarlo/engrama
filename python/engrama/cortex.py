@@ -133,3 +133,4 @@ class EngramaCortexV2:
         if d == 0:
             raise RuntimeError("Error al extraer features de EngramaCortexV2")
         return out
+
