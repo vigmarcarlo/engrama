@@ -15,7 +15,7 @@ Al cargar un archivo `.eng` v1 o v2 (`f64`) desde `MotorMultifaceta::cargar_arch
 
 ## 2. Formato Binario `.eng` v3 (`CRC32` + Retrocompatibilidad)
 
-Definido en [crates/engrama_core/src/serializacion_v3.rs](file:///home/vigmarcarlo/Proyectos/Engrama/crates/engrama_core/src/serializacion_v3.rs) en Rust `std` puro (`0` dependencias externas).
+Definido en [crates/engrama_core/src/serializacion_v3.rs](../crates/engrama_core/src/serializacion_v3.rs) en Rust puro.
 
 ### Cabecera Fija (32 bytes, little-endian)
 

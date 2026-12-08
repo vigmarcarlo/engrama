@@ -172,7 +172,7 @@ AI4I 2020: 3 \texttt{SenalModulatoria} profiles on 1 \texttt{.eng} v3 & Fault Re
 \end{table}
 
 \subsection{Reproducibility and Artifacts}
-All source code, Rust crates (\texttt{engrama\_core v0.8.0}, \texttt{engrama\_ffi v0.8.0}), Python bindings, and benchmark scripts correspond to release tag \texttt{v0.8.0-rust-blas} of the Engrama repository, archived permanently at \texttt{[Zenodo DOI: 10.5281/zenodo.XXXXXXX]}. Every reported figure is reproducible on CPU via:
+All source code, Rust crates (\texttt{engrama\_core v0.8.0}, \texttt{engrama\_ffi v0.8.0}), Python bindings, and benchmark scripts correspond to release tag \texttt{v0.8.0-rust-blas} of the Engrama repository (\url{https://github.com/vigmarcarlo/engrama}), archived permanently at \texttt{[Zenodo DOI: 10.5281/zenodo.XXXXXXX]}. Every reported figure is reproducible on CPU via:
 \begin{itemize}
   \item \texttt{cargo run --release -p engrama\_core --example bench\_split\_mnist} (Table~\ref{tab:split_mnist_en}), \texttt{bench\_ai4i} (Table~\ref{tab:ai4i_en}), and \texttt{bench\_ecg\_arritmias}.
   \item \texttt{python3 benchmarks/core/bench\_consolidacion\_cil.py}, \texttt{benchmarks/core/bench\_multimodal\_drop.py}, and \texttt{benchmarks/core/bench\_modulacion\_v071.py} (Table~\ref{tab:mod_core_en}).

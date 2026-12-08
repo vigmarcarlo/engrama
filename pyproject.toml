@@ -29,6 +29,11 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 
+[project.urls]
+Homepage = "https://github.com/vigmarcarlo/engrama"
+Repository = "https://github.com/vigmarcarlo/engrama"
+Issues = "https://github.com/vigmarcarlo/engrama/issues"
+
 [tool.setuptools]
 package-dir = { "" = "python" }
 include-package-data = true

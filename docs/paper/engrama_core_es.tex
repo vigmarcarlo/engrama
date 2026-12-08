@@ -172,7 +172,7 @@ AI4I 2020: 3 perfiles \texttt{SenalModulatoria} en 1 \texttt{.eng} v3 & Recall F
 \end{table}
 
 \subsection{Reproducibilidad y Artefactos}
-El c\'odigo fuente completo, los \textit{crates} Rust (\texttt{engrama\_core v0.8.0}, \texttt{engrama\_ffi v0.8.0}), los enlaces Python y los \textit{benchmarks} corresponden a la etiqueta \texttt{v0.8.0-rust-blas} del repositorio Engrama, archivada permanentemente en \texttt{[Zenodo DOI: 10.5281/zenodo.XXXXXXX]}. Todas las cifras reportadas son reproducibles en CPU mediante:
+El c\'odigo fuente completo, los \textit{crates} Rust (\texttt{engrama\_core v0.8.0}, \texttt{engrama\_ffi v0.8.0}), los enlaces Python y los \textit{benchmarks} corresponden a la etiqueta \texttt{v0.8.0-rust-blas} del repositorio Engrama (\url{https://github.com/vigmarcarlo/engrama}), archivada permanentemente en \texttt{[Zenodo DOI: 10.5281/zenodo.XXXXXXX]}. Todas las cifras reportadas son reproducibles en CPU mediante:
 \begin{itemize}
   \item \texttt{cargo run --release -p engrama\_core --example bench\_split\_mnist} (Tabla~\ref{tab:split_mnist}), \texttt{bench\_ai4i} (Tabla~\ref{tab:ai4i}) y \texttt{bench\_ecg\_arritmias}.
   \item \texttt{python3 benchmarks/core/bench\_consolidacion\_cil.py}, \texttt{benchmarks/core/bench\_multimodal\_drop.py} y \texttt{benchmarks/core/bench\_modulacion\_v071.py} (Tabla~\ref{tab:mod_core}).

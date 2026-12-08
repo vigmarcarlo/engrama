@@ -3,7 +3,7 @@
 **Fecha:** 2026-12-08  
 **Tag base:** `v0.7.1-modulacion`  
 **Entorno:** CPU pura (12 hilos, Linux x86_64), **`0` GPU / `0` VRAM**, **`0` *backpropagation* global**, Rust `std` puro (`0` dependencias externas).  
-**Script reproducible:** [benchmarks/core/bench_modulacion_v071.py](file:///home/vigmarcarlo/Proyectos/Engrama/benchmarks/core/bench_modulacion_v071.py)
+**Script reproducible:** [benchmarks/core/bench_modulacion_v071.py](../../benchmarks/core/bench_modulacion_v071.py)
 
 ---
 
