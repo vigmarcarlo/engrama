@@ -36,7 +36,7 @@
 \begin{abstract}
 Deep neural networks trained via global backpropagation excel at raw sensory perception, yet face persistent structural limitations in Class-Incremental Learning, edge deployment, deterministic safety enforcement, and Out-of-Distribution (OOD) detection. We present \textbf{\texttt{Engrama Core}}, a modulated relational memory architecture in pure Rust (\texttt{faer 0.20} + \texttt{rayon}, zero system C/Fortran dependencies, $0$\,GPU) with a zero-copy C-ABI for Python/NumPy. It integrates five mechanisms: (1) decoupled multimodal facets (\texttt{EngramaMultifaceta}) with $O(M)$ dynamic attention resilient to complete sensor dropout; (2) shared precision banks (\texttt{PrecisionModal::Compartida}) and regularized Mahalanobis projection ($\Sigma + \lambda I$); (3) data-free parallel Welford consolidation and online \texttt{IndiceIVF} indexing; (4) contextual modulation (\texttt{SenalModulatoria}), 1-hop associative graph propagation, and short-circuit ontological vetoes; and (5) causal traceability (\texttt{.explicar()}) with \texttt{CRC32}-verified \texttt{.eng} v3 persistence.
 
-Evaluated on CPU, \texttt{Engrama Core} achieves \textbf{96.06\%} on \textbf{Split-MNIST} ($0$ replay, 2.68\% forgetting), \textbf{84.40\%} on \textbf{Split-Fashion-MNIST} over frozen 64D embeddings ($+12.4$ pts over NCM, $+29.9$ pts over MLP + 2{,}000 replay) with \textbf{100.00\%} MNIST OOD rejection, \textbf{79.26\% F1} and \textbf{100.0\%} Zero-Day detection on \textbf{AI4I 2020} (9.89\,$\mu$s/sample), and \textbf{99.19\%} selective accuracy on \textbf{ECG5000} (43.39\,$\mu$s/beat). Across 20-task consolidation (100 classes, $0$ replay), Welford merging compresses \textbf{78.96\%} of prototypes in 4\,ms ($99.75\% \to 100.00\%$); under zero-dropout it retains \textbf{95.45\%--98.22\%} at 21.57\,$\mu$s/sample saving \textbf{99.5\%--99.9\%} Cholesky memory; and \texttt{MemoriaContinuaLLM} inserts facts in \textbf{21.1\,$\mu$s} with \textbf{100.00\%} OOD rejection and \textbf{0\,B} contextual switching overhead.
+Evaluated on CPU, \texttt{Engrama Core} achieves \textbf{96.06\%} on \textbf{Split-MNIST} ($0$ replay, 2.68\% forgetting), \textbf{84.40\%} on \textbf{Split-Fashion-MNIST} over frozen 64D embeddings ($+12.4$ pts over NCM, $+29.9$ pts over MLP + 2{,}000 replay) with \textbf{100.00\%} MNIST OOD rejection, \textbf{79.26\% F1} and \textbf{100.0\%} Zero-Day detection on \textbf{AI4I 2020} (9.89\,$\mu$s/sample), and \textbf{99.19\%} selective accuracy on \textbf{ECG5000} (43.39\,$\mu$s/beat). Across real \textbf{Split-CIFAR100} (20 tasks, 100 classes, 50k/10k on unsupervised 64D \texttt{Cortex} features, $0$ replay), \texttt{Engrama Core} reaches \textbf{27.12\%} in 0.74\,s ($+10.65$ pts over NCM at 16.47\%), and Welford merging compresses \textbf{70.90\%} of prototypes in 36.5\,ms (\textbf{23.61\%} Acc, $+7.14$ pts over NCM); under zero-dropout it retains \textbf{95.45\%--98.22\%} at 21.57\,$\mu$s/sample saving \textbf{99.5\%--99.9\%} Cholesky memory; and \texttt{MemoriaContinuaLLM} inserts facts in \textbf{21.1\,$\mu$s} with \textbf{100.00\%} OOD rejection and \textbf{0\,B} contextual switching overhead.
 
 \medskip
 \noindent\textbf{Keywords:} Replay-free continual learning, modulated associative memory, OOD / Zero-Day detection, Welford consolidation, Mahalanobis metric, pure-Rust edge inference.
@@ -131,7 +131,7 @@ MLP (128,) Static (upper bound) & All & 88.18\% & N/A & 4.94\,s & 14.19\,ms & 14
 
 \begin{table}[htbp]
 \centering
-\caption{AI4I 2020 Predictive Maintenance~\cite{matzka2020} (7k train / 3k test) and Zero-Day PWF detection.}
+\caption{AI4I 2020 Predictive Maintenance~\cite{matzka2020} (7k train / 3k test, default \texttt{scikit-learn} baselines vs.\ \texttt{Engrama Core} with domain physical invariants) and Zero-Day PWF detection.}
 \label{tab:ai4i_en}
 \small
 \resizebox{\textwidth}{!}{%
@@ -148,7 +148,7 @@ HistGradientBoosting & 98.50\% & 66.67\% & 75.14\% & 277\,ms & 1.88\,$\mu$s & 7.
 }
 \end{table}
 
-On \textbf{ECG5000} (140D, Cosine, 1 thread, exact IVF), \texttt{Engrama Core} achieves \textbf{99.19\%} selective accuracy (99.04\% macro-F1) across 486 prototypes at \textbf{43.39\,$\mu$s/beat}, doubling the Zero-Day recall of \texttt{IsolationForest} (73.40\% vs.\ 36.38\%) with $6\times$ fewer false alarms (0.91\% vs.\ 5.25\%). On \textbf{UCI Heart Disease} (5 seeds), it attains \textbf{82.7\% $\pm$ 2.5\%} Acc and \textbf{81.0\% $\pm$ 2.7\%} F1 in 0.47\,ms training ($164\times$--$332\times$ faster than HistGB/RF/MLP) with 100\% deterministic \texttt{qSOFA} vetoes. On collinear nonlinear regression (\texttt{RepeatedKFold 5$\times$2}), residual mode achieves \textbf{$R^2 = 0.9126$} vs.\ 0.7141 (Ridge) and 0.9070 (HistGB).
+On \textbf{ECG5000} (140D, Cosine, 1 thread, exact IVF), \texttt{Engrama Core} achieves \textbf{99.19\%} selective accuracy (99.04\% macro-F1) across 486 prototypes at \textbf{43.39\,$\mu$s/beat}, doubling the Zero-Day recall of \texttt{IsolationForest} (73.40\% vs.\ 36.38\%) with $6\times$ fewer false alarms (0.91\% vs.\ 5.25\%). On \textbf{UCI Heart Disease} (5 seeds), it attains \textbf{82.7\% $\pm$ 2.5\%} Acc and \textbf{81.0\% $\pm$ 2.7\%} F1 in 0.47\,ms training ($164\times$--$332\times$ faster than HistGB/RF/MLP) with 100\% deterministic \texttt{qSOFA} vetoes. On synthetic collinear nonlinear regression (\texttt{RepeatedKFold 5$\times$2}), residual mode achieves \textbf{$R^2 = 0.9126$} vs.\ 0.7141 (Ridge) and 0.9070 (HistGB).
 
 \subsection{Consolidation, Multimodal Robustness, Modulation, and LLM Memory}
 
@@ -162,7 +162,7 @@ On \textbf{ECG5000} (140D, Cosine, 1 thread, exact IVF), \texttt{Engrama Core} a
 \toprule
 Scenario & Primary Metric & Efficiency / Memory \\
 \midrule
-CIL Consolidation (20 tasks, 100 classes \textit{Split-CIFAR100}, $0$ replay) & \textbf{78.96\%} compression ($5{,}000 \to 1{,}052$), $99.75\% \to 100.00\%$ Acc & 4\,ms (Welford + \texttt{rayon}) \\
+Real \textit{Split-CIFAR100} CIL (20 tasks, 100 classes, 64D \texttt{Cortex}, $0$ replay) & \textbf{70.90\%} comp.\ ($50\text{k} \to 14{,}548$): $27.12\% \to 23.61\%$ (vs.\ 16.47\% NCM) & 0.74\,s train $\cdot$ 36.5\,ms Welford \\
 Complete sensor dropout (\texttt{zeros}, 1 of 2 modalities) & \textbf{95.45\% / 98.22\%} relative retention & \textbf{21.57\,$\mu$s/sample} $\cdot$ 99.5\% Cholesky savings \\
 AI4I 2020: 3 \texttt{SenalModulatoria} profiles on 1 \texttt{.eng} v3 & Fault Recall $12.50\% \to 82.50\%$ ($+70.0$ pts) $\cdot$ 95/1{,}000 vetoes & \textbf{0\,B} context switch $\cdot$ $166{,}752 \to 96$\,B (99.9\%) \\
 \texttt{MemoriaContinuaLLM} (64D + 1{,}000 MNIST OOD) & \textbf{100.00\%} OOD rejection $\cdot$ 83.72\% In-Domain Acc & \textbf{21.1\,$\mu$s/fact} $\cdot$ \texttt{ctx} isolation (\textbf{0\,B}) \\

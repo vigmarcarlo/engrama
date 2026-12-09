@@ -119,7 +119,7 @@ print(res.clase_id, res.confianza, res.refinado, res.delta_confianza)
 | **Split-MNIST (CIL, 0 replay)** | **`96.06%`** (`2.68%` olvido) | `445.8 ms` con IVF | `cargo run --release -p engrama_core --example bench_split_mnist` |
 | **AI4I 2020 (Industrial + Zero-Day)** | **`79.26%` F1** · **`100%`** Zero-Day | `9.89 µs/lectura` | `cargo run --release -p engrama_core --example bench_ai4i` |
 | **ECG5000 (140D, Coseno, 1 hilo)** | **`99.19%`** selectiva (`99.04%` F1) | `43.39 µs/latido` | `cargo run --release -p engrama_core --example bench_ecg_arritmias` |
-| **CA-3: Consolidación CIL (20 tareas, 100 clases)** | **`78.96%` compresión** (`+0.25 pts` Acc) | `4 ms` consolidación Welford | `python3 benchmarks/core/bench_consolidacion_cil.py` |
+| **CA-3: Split-CIFAR100 real (20 tareas, 100 clases, 64D Cortex)** | **`27.12%` → `23.61%`** (`+7.14 pts` vs NCM `16.47%`) · **`70.90%` compresión** | `0.74 s` train · `36.5 ms` Welford | `python3 benchmarks/core/bench_consolidacion_cil.py` |
 | **CA-4: Caída Sensorial Modal (`zeros`)** | **`95.45%` / `98.22%`** retención | **`21.6 µs/muestra`** · `99.5%` ahorro Cholesky | `python3 benchmarks/core/bench_multimodal_drop.py` |
 | **Modulación `v0.7.1` (AI4I + Fashion + LLM OOD)** | **`100%`** rechazo MNIST OOD · **`+70 pts`** Recall priming | **`21.2 µs/hecho`** · `99.9%` ahorro Cholesky · `0 B` cambio ctx | `python3 benchmarks/core/bench_modulacion_v071.py` |
 | **CIFAR-10 RGB (`50k×1 / 10k`, `v0.3.0` SGEMM)** | **`74.54%`** est. · **`75.49%`** TTA (`6,144D`) / **`76.36%`** TTA (`8,192D`) | `99.6 s` (`3.24 GB`) / `147.8 s` (`4.57 GB`) | `python3 benchmarks/cortex/bench_cifar10_v2.py` |
